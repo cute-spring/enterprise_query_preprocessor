@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "enhance_style": "inline",
+  "enhance_label": "术语映射",
+  "enhance_prefix": "【",
+  "enhance_suffix": "】",
+  "enhance_label_separator": "：",
+  "enhance_item_separator": "，",
+  "enhance_item_template": "{source}={target}"
+}

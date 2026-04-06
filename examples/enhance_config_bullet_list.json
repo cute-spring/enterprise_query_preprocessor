@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "enhance_style": "bullet_list",
+  "enhance_label": "同义归一",
+  "enhance_before_items_newline": true,
+  "enhance_item_template": "- {source} => {target}"
+}

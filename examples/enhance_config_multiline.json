@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "enhance_style": "multiline",
+  "enhance_label": "查询增强",
+  "enhance_before_items_newline": true,
+  "enhance_item_template": "- {source} => {target}"
+}

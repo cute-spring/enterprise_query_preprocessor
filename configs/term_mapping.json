@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "mapping_list": [
+    {
+      "source": "登不上",
+      "target": "登录失败",
+      "remark": ""
+    },
+    {
+      "source": "崩了",
+      "target": "系统异常",
+      "remark": ""
+    },
+    {
+      "source": "CRM",
+      "target": "客户管理系统",
+      "remark": ""
+    },
+    {
+      "source": "查不到",
+      "target": "数据未返回",
+      "remark": ""
+    }
+  ]
+}

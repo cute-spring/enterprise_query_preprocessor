@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "enhance_style": "compact",
+  "enhance_item_template": "{source}={target}"
+}

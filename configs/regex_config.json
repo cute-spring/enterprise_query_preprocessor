@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "entity_rules": [
+    {
+      "name": "手机号",
+      "regex": "1[3-9]\\d{9}",
+      "enabled": true
+    },
+    {
+      "name": "固话",
+      "regex": "0\\d{2,3}-\\d{7,8}",
+      "enabled": true
+    },
+    {
+      "name": "错误码",
+      "regex": "[A-Za-z]{1,4}\\d{1,5}|ERR-\\d+",
+      "enabled": true
+    },
+    {
+      "name": "产品编码",
+      "regex": "[A-Z]{2,6}\\d{2,4}|[A-Z]+-\\d+",
+      "enabled": true
+    }
+  ]
+}
