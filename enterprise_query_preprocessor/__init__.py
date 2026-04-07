@@ -9,6 +9,10 @@ from .preprocessor import (
     PreprocessResult,
     TermRecord,
 )
+from .discoveryengine_adapter import (
+    DiscoveryEngineSearchPlan,
+    build_discoveryengine_search_plan,
+)
 from .profile_repository import ConfigProfileRepository, ProfileConfig, ProfileResolver
 from .profile_repository import default_profile_resolver
 
@@ -24,4 +28,6 @@ __all__ = [
     "EntityRecord",
     "TermRecord",
     "PreprocessResult",
+    "DiscoveryEngineSearchPlan",
+    "build_discoveryengine_search_plan",
 ]

@@ -191,6 +191,16 @@ E005报错，CRM登不上怎么办
 - `recognized_entities`
 - `term_records`
 
+如果你要把它接到 Google Cloud Discovery Engine 上，可以直接用
+[`enterprise_query_preprocessor/discoveryengine_adapter.py`](/Users/gavinzhang/ws-ai-recharge-2026/enterprise_query_preprocess/enterprise_query_preprocessor/discoveryengine_adapter.py)
+把结果拆成三层：
+
+- `recognized_entities` -> `filter` / `boost`
+- `term_records` -> `synonym controls`
+- `processed_query` -> `SearchRequest.query`
+
+对应示例在 [`examples/discoveryengine_integration_example.py`](/Users/gavinzhang/ws-ai-recharge-2026/enterprise_query_preprocess/examples/discoveryengine_integration_example.py)。
+
 如果你想继续了解“怎么接入、怎么用、怎么给系统带来价值”，再看下面这些进阶章节。
 
 ## 进阶功能（按需查看）

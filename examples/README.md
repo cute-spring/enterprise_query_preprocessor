@@ -86,3 +86,4 @@ The Python examples in this directory are ordered from basic to advanced:
 - `ambiguity_resolver_hook_example.py`: how to plug a lightweight ambiguity hook into the library
 - `ambiguity_policy_template.py`: how to experiment with ambiguous term decisions outside the library
 - `quickstart_end_to_end.py`: full path from profile selection to `identify_only`
+- `discoveryengine_integration_example.py`: convert preprocessing output into Discovery Engine search inputs

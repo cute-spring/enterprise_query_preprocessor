@@ -65,6 +65,16 @@ class EnterpriseQueryPreprocessorTests(unittest.TestCase):
         )
         self.assertEqual(result["term_records"], [])
 
+    def test_phone_number_is_filtered_in_amount_context(self):
+        result = self.preprocessor.process("我买了13812345678元的东西，想退货")
+
+        self.assertEqual(result["recognized_entities"], [])
+
+    def test_phone_number_is_filtered_when_embedded_in_longer_digits(self):
+        result = self.preprocessor.process("订单号2024010113812345678查不到了")
+
+        self.assertEqual(result["recognized_entities"], [])
+
     def test_only_colloquial(self):
         result = self.preprocessor.process("系统崩了怎么处理")
 
@@ -246,6 +256,49 @@ class EnterpriseQueryPreprocessorTests(unittest.TestCase):
         self.assertEqual(
             result["term_records"],
             [{"source": "登不上", "target": "登录失败"}],
+        )
+
+    def test_error_code_priority_beats_product_code_on_overlap(self):
+        regex_config = {
+            "schema_version": 1,
+            "entity_rules": [
+                {
+                    "name": "错误码",
+                    "regex": "ERR-\\d+",
+                    "enabled": True,
+                    "priority": 120,
+                    "boundary_mode": "word",
+                },
+                {
+                    "name": "产品编码",
+                    "regex": "[A-Z]+-\\d+",
+                    "enabled": True,
+                    "priority": 80,
+                    "boundary_mode": "word",
+                },
+            ],
+        }
+        term_config = {"schema_version": 1, "mapping_list": []}
+        enhance_config = {"schema_version": 1, "enhance_style": "inline"}
+
+        preprocessor = EnterpriseQueryPreprocessor.from_config_dicts(
+            regex_config,
+            term_config,
+            enhance_config,
+        )
+        result = preprocessor.process("ERR-1001报错了")
+
+        self.assertEqual(
+            result["recognized_entities"],
+            [
+                {
+                    "text": "ERR-1001",
+                    "entity_type": "错误码",
+                    "start": 0,
+                    "end": 8,
+                    "rule_name": "错误码",
+                }
+            ],
         )
 
     def test_scope_priority_prefers_local_by_default(self):
