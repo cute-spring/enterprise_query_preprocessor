@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "mapping_list": [
+    {
+      "source": "回单",
+      "target": "全局回单",
+      "scope": "global",
+      "priority": 1,
+      "enabled": true
+    },
+    {
+      "source": "回单",
+      "target": "领域回单",
+      "scope": "domain",
+      "priority": 10,
+      "enabled": true
+    },
+    {
+      "source": "回单",
+      "target": "画像回单",
+      "scope": "profile",
+      "priority": 20,
+      "enabled": true
+    },
+    {
+      "source": "回单",
+      "target": "局部回单",
+      "scope": "local",
+      "priority": 30,
+      "enabled": true
+    }
+  ]
+}

@@ -12,7 +12,10 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Pattern, Sequence, Tuple, TypedDict
+from typing import TYPE_CHECKING, Callable, List, Optional, Pattern, Sequence, Tuple, TypedDict
+
+if TYPE_CHECKING:
+    from .profile_repository import ConfigProfileRepository, ProfileResolver
 
 
 SUPPORTED_SCHEMA_VERSION = 1
@@ -78,6 +81,9 @@ class _TermMapping:
     source: str
     target: str
     remark: str = ""
+    scope: str = "global"
+    priority: int = 0
+    enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -94,6 +100,15 @@ class _TermMatch:
     end: int
     text: str
     mapping: _TermMapping
+
+
+@dataclass(frozen=True)
+class _ResolvedTermMatch:
+    start: int
+    end: int
+    text: str
+    mapping: _TermMapping
+    scope_rank: int
 
 
 @dataclass(frozen=True)
@@ -127,15 +142,39 @@ class TermRecord(TypedDict):
     target: str
 
 
+class AmbiguousCandidateRecord(TypedDict):
+    target: str
+    scope: str
+    priority: int
+
+
+class AmbiguousTermRecord(TypedDict):
+    source: str
+    matched_scope: Optional[str]
+    candidates: List[AmbiguousCandidateRecord]
+
+
+class AmbiguityDecisionRecord(TypedDict, total=False):
+    source: str
+    action: str
+    target: str
+    reason: str
+
+
 class PreprocessResult(TypedDict):
     original_query: str
     processed_query: str
     recognized_entities: List[EntityRecord]
     term_records: List[TermRecord]
+    ambiguous_terms: List[AmbiguousTermRecord]
+    ambiguity_decisions: List[AmbiguityDecisionRecord]
 
 
 class ConfigurationError(ValueError):
     """Raised when preprocessing configuration is missing or malformed."""
+
+
+AmbiguityResolver = Callable[[AmbiguousTermRecord, Optional[dict]], Optional[dict]]
 
 
 class EnterpriseQueryPreprocessor:
@@ -147,6 +186,8 @@ class EnterpriseQueryPreprocessor:
         term_config_path: str,
         enhance_config_path: str,
     ):
+        self._profile_repository = None
+        self._profile_resolver = None
         registry = _ConfigurationLoader.load_from_paths(
             regex_config_path,
             term_config_path,
@@ -167,10 +208,77 @@ class EnterpriseQueryPreprocessor:
         instance._pipeline = _PreprocessPipeline(
             _RuleRegistry.from_configs(regex_config, term_config, enhance_config)
         )
+        instance._profile_repository = None
+        instance._profile_resolver = None
         return instance
 
-    def process(self, query: str) -> PreprocessResult:
-        return self._pipeline.process(query)
+    @classmethod
+    def from_profile_repository(
+        cls,
+        repository: "ConfigProfileRepository",
+        profile_resolver: Optional["ProfileResolver"] = None,
+    ) -> "EnterpriseQueryPreprocessor":
+        """Build a preprocessor that resolves runtime profiles from a repository."""
+
+        instance = cls.__new__(cls)
+        instance._pipeline = None
+        instance._profile_repository = repository
+        instance._profile_resolver = profile_resolver
+        return instance
+
+    @classmethod
+    def from_profile_configs(
+        cls,
+        regex_config: dict,
+        term_config: dict,
+        enhance_config: dict,
+        profile_name: str = "default",
+        scope_chain: Optional[Tuple[str, ...]] = None,
+        profile_resolver=None,
+    ) -> "EnterpriseQueryPreprocessor":
+        """Build a profile-based preprocessor from a single config bundle."""
+
+        from .profile_repository import ConfigProfileRepository
+
+        repository = ConfigProfileRepository.from_single_configs(
+            regex_config=regex_config,
+            term_config=term_config,
+            enhance_config=enhance_config,
+            profile_name=profile_name,
+            scope_chain=scope_chain,
+        )
+        return cls.from_profile_repository(repository, profile_resolver=profile_resolver)
+
+    def process(
+        self,
+        query: str,
+        context: Optional[dict] = None,
+        mode: str = "full",
+        ambiguity_resolver: Optional[AmbiguityResolver] = None,
+    ) -> PreprocessResult:
+        if context is not None and not isinstance(context, dict):
+            raise TypeError("context must be a dictionary or None")
+        if self._profile_repository is not None:
+            runtime = self._profile_repository.resolve(
+                context=context,
+                resolver=self._profile_resolver,
+            )
+            effective_context = dict(context or {})
+            effective_context.setdefault("profile", runtime.profile_name)
+            effective_context.setdefault("scope_chain", list(runtime.scope_chain))
+            return _PreprocessPipeline(runtime.registry).process(
+                query,
+                context=effective_context,
+                mode=mode,
+                ambiguity_resolver=ambiguity_resolver,
+            )
+
+        return self._pipeline.process(
+            query,
+            context=context,
+            mode=mode,
+            ambiguity_resolver=ambiguity_resolver,
+        )
 
 
 class _ConfigurationLoader:
@@ -214,7 +322,11 @@ class _RuleRegistry:
             (rule, re.compile(rule.regex)) for rule in self._entity_rules if rule.enabled
         )
         self._compiled_term_mappings: Tuple[_TermMapping, ...] = tuple(
-            sorted(self._term_mappings, key=lambda item: len(item.source), reverse=True)
+            sorted(
+                (mapping for mapping in self._term_mappings if mapping.enabled),
+                key=lambda item: len(item.source),
+                reverse=True,
+            )
         )
 
     @property
@@ -278,20 +390,33 @@ class _RuleRegistry:
 
         return entities, segments
 
-    def replace_terms(self, segments: Sequence[_Segment]) -> Tuple[List[_Segment], List[TermRecord]]:
+    def replace_terms(
+        self,
+        segments: Sequence[_Segment],
+        context: Optional[dict] = None,
+        ambiguity_resolver: Optional[AmbiguityResolver] = None,
+    ) -> Tuple[List[_Segment], List[TermRecord], List[AmbiguousTermRecord], List[AmbiguityDecisionRecord]]:
         processed_segments: List[_Segment] = []
         term_records: List[TermRecord] = []
+        ambiguous_terms: List[AmbiguousTermRecord] = []
+        ambiguity_decisions: List[AmbiguityDecisionRecord] = []
 
         for segment in segments:
             if segment.protected:
                 processed_segments.append(segment)
                 continue
 
-            replaced_text, records = self._replace_terms_in_text(segment.text)
+            replaced_text, records, ambiguous, decisions = self._replace_terms_in_text(
+                segment.text,
+                context=context,
+                ambiguity_resolver=ambiguity_resolver,
+            )
             processed_segments.append(_Segment(replaced_text))
             term_records.extend(records)
+            ambiguous_terms.extend(ambiguous)
+            ambiguity_decisions.extend(decisions)
 
-        return processed_segments, term_records
+        return processed_segments, term_records, ambiguous_terms, ambiguity_decisions
 
     def render_enhancement(self, term_records: Sequence[TermRecord]) -> str:
         if not term_records:
@@ -315,11 +440,21 @@ class _RuleRegistry:
             f"{header}{body}{self._enhancement.suffix}"
         )
 
-    def _replace_terms_in_text(self, text: str) -> Tuple[str, List[TermRecord]]:
-        candidates: List[_TermMatch] = []
+    def _replace_terms_in_text(
+        self,
+        text: str,
+        context: Optional[dict] = None,
+        ambiguity_resolver: Optional[AmbiguityResolver] = None,
+    ) -> Tuple[str, List[TermRecord], List[AmbiguousTermRecord], List[AmbiguityDecisionRecord]]:
+        raw_candidates: List[_TermMatch] = []
+        scope_chain = self._resolve_scope_chain(context)
+
         for mapping in self._compiled_term_mappings:
+            if not mapping.enabled:
+                continue
+
             for match in re.finditer(re.escape(mapping.source), text):
-                candidates.append(
+                raw_candidates.append(
                     _TermMatch(
                         start=match.start(),
                         end=match.end(),
@@ -328,9 +463,43 @@ class _RuleRegistry:
                     )
                 )
 
-        selected = self._select_non_overlapping(candidates)
+        if not raw_candidates:
+            return text, [], [], []
+
+        resolved_candidates: List[_ResolvedTermMatch] = []
+        ambiguous_terms: List[AmbiguousTermRecord] = []
+        ambiguity_decisions: List[AmbiguityDecisionRecord] = []
+
+        for _, group in self._group_term_candidates(raw_candidates):
+            resolved = self._resolve_term_group(group, scope_chain)
+            if resolved is None:
+                ambiguous_record = self._build_ambiguous_term_record(group, scope_chain)
+                if ambiguity_resolver is not None:
+                    decision = ambiguity_resolver(ambiguous_record, context)
+                    normalized_decision = self._normalize_ambiguity_decision(
+                        decision,
+                        ambiguous_record,
+                        group,
+                        scope_chain,
+                    )
+                    if normalized_decision is not None:
+                        ambiguity_decisions.append(normalized_decision)
+                        if normalized_decision["action"] == "replace":
+                            resolved_candidate = self._resolve_group_by_target(
+                                group,
+                                normalized_decision["target"],
+                                scope_chain,
+                            )
+                            if resolved_candidate is not None:
+                                resolved_candidates.append(resolved_candidate)
+                                continue
+                ambiguous_terms.append(ambiguous_record)
+                continue
+            resolved_candidates.append(resolved)
+
+        selected = self._select_non_overlapping_term_candidates(resolved_candidates)
         if not selected:
-            return text, []
+            return text, [], ambiguous_terms, ambiguity_decisions
 
         selected.sort(key=lambda item: (item.start, item.end))
         pieces: List[str] = []
@@ -344,7 +513,7 @@ class _RuleRegistry:
             records.append({"source": candidate.mapping.source, "target": candidate.mapping.target})
 
         pieces.append(text[cursor:])
-        return "".join(pieces), records
+        return "".join(pieces), records, ambiguous_terms, ambiguity_decisions
 
     def _render_enhancement_items(self, term_records: Sequence[TermRecord]) -> List[str]:
         seen = set()
@@ -376,6 +545,220 @@ class _RuleRegistry:
             occupied.append((candidate.start, candidate.end))
 
         return selected
+
+    @staticmethod
+    def _select_non_overlapping_term_candidates(
+        candidates: Sequence["_ResolvedTermMatch"],
+    ) -> List["_ResolvedTermMatch"]:
+        selected: List[_ResolvedTermMatch] = []
+        occupied: List[Tuple[int, int]] = []
+
+        for candidate in sorted(
+            candidates,
+            key=lambda item: (
+                item.start,
+                -(item.end - item.start),
+                -item.scope_rank,
+                -item.mapping.priority,
+                item.text,
+            ),
+        ):
+            if any(not (candidate.end <= start or candidate.start >= end) for start, end in occupied):
+                continue
+            selected.append(candidate)
+            occupied.append((candidate.start, candidate.end))
+
+        return selected
+
+    @staticmethod
+    def _group_term_candidates(
+        candidates: Sequence[_TermMatch],
+    ) -> List[Tuple[Tuple[int, int, str], List[_TermMatch]]]:
+        grouped: dict = {}
+        order: List[Tuple[int, int, str]] = []
+        for candidate in candidates:
+            key = (candidate.start, candidate.end, candidate.text)
+            if key not in grouped:
+                grouped[key] = []
+                order.append(key)
+            grouped[key].append(candidate)
+        return [(key, grouped[key]) for key in order]
+
+    def _resolve_term_group(
+        self,
+        group: Sequence[_TermMatch],
+        scope_chain: Sequence[str],
+    ) -> Optional["_ResolvedTermMatch"]:
+        scored: List[_ResolvedTermMatch] = [
+            _ResolvedTermMatch(
+                start=candidate.start,
+                end=candidate.end,
+                text=candidate.text,
+                mapping=candidate.mapping,
+                scope_rank=self._scope_rank(candidate.mapping.scope, scope_chain),
+            )
+            for candidate in group
+        ]
+
+        if not scored:
+            return None
+
+        scored.sort(
+            key=lambda item: (
+                item.scope_rank,
+                item.mapping.priority,
+                len(item.mapping.source),
+            ),
+            reverse=True,
+        )
+        top_score = (
+            scored[0].scope_rank,
+            scored[0].mapping.priority,
+            len(scored[0].mapping.source),
+        )
+        winners = [
+            item
+            for item in scored
+            if (
+                item.scope_rank,
+                item.mapping.priority,
+                len(item.mapping.source),
+            )
+            == top_score
+        ]
+        if len(winners) != 1:
+            return None
+        return winners[0]
+
+    @staticmethod
+    def _build_ambiguous_term_record(
+        group: Sequence[_TermMatch],
+        scope_chain: Sequence[str],
+    ) -> AmbiguousTermRecord:
+        candidates: List[AmbiguousCandidateRecord] = []
+        for candidate in sorted(
+            group,
+            key=lambda item: (
+                _RuleRegistry._scope_rank(item.mapping.scope, scope_chain),
+                item.mapping.priority,
+                len(item.mapping.source),
+                item.mapping.target,
+            ),
+            reverse=True,
+        ):
+            candidates.append(
+                {
+                    "target": candidate.mapping.target,
+                    "scope": candidate.mapping.scope,
+                    "priority": candidate.mapping.priority,
+                }
+            )
+
+        matched_scope = None
+        if len(candidates) == 1:
+            matched_scope = candidates[0]["scope"]
+
+        return {
+            "source": group[0].text,
+            "matched_scope": matched_scope,
+            "candidates": candidates,
+        }
+
+    @staticmethod
+    def _normalize_ambiguity_decision(
+        decision: Optional[dict],
+        ambiguous_record: AmbiguousTermRecord,
+        group: Sequence[_TermMatch],
+        scope_chain: Sequence[str],
+    ) -> Optional[AmbiguityDecisionRecord]:
+        if not isinstance(decision, dict):
+            return None
+
+        action = str(decision.get("action", "")).strip().lower()
+        if action not in ("replace", "keep_original"):
+            return None
+
+        normalized: AmbiguityDecisionRecord = {
+            "source": ambiguous_record["source"],
+            "action": action,
+        }
+        reason = decision.get("reason")
+        if isinstance(reason, str) and reason.strip():
+            normalized["reason"] = reason.strip()
+
+        if action == "replace":
+            target = decision.get("target")
+            if not isinstance(target, str) or not target.strip():
+                return None
+            normalized["target"] = target.strip()
+        return normalized
+
+    @staticmethod
+    def _resolve_group_by_target(
+        group: Sequence[_TermMatch],
+        target: str,
+        scope_chain: Sequence[str],
+    ) -> Optional[_ResolvedTermMatch]:
+        target = target.strip()
+        if not target:
+            return None
+
+        matched = [
+            candidate
+            for candidate in group
+            if candidate.mapping.target == target
+        ]
+        if not matched:
+            return None
+
+        matched.sort(
+            key=lambda item: (
+                _RuleRegistry._scope_rank(item.mapping.scope, scope_chain),
+                item.mapping.priority,
+                len(item.mapping.source),
+            ),
+            reverse=True,
+        )
+        candidate = matched[0]
+        return _ResolvedTermMatch(
+            start=candidate.start,
+            end=candidate.end,
+            text=candidate.text,
+            mapping=candidate.mapping,
+            scope_rank=_RuleRegistry._scope_rank(candidate.mapping.scope, scope_chain),
+        )
+
+    @staticmethod
+    def _normalize_scope(scope: str) -> str:
+        return scope.strip().lower()
+
+    @staticmethod
+    def _resolve_scope_chain(context: Optional[dict]) -> Tuple[str, ...]:
+        default_chain = ("global", "domain", "profile", "local")
+        if not isinstance(context, dict):
+            return default_chain
+
+        raw_chain = context.get("scope_chain")
+        if raw_chain is None:
+            return default_chain
+
+        if isinstance(raw_chain, str):
+            scopes = [raw_chain]
+        elif isinstance(raw_chain, (list, tuple)):
+            scopes = [item for item in raw_chain if isinstance(item, str) and item.strip()]
+        else:
+            raise ConfigurationError("context.scope_chain must be a string or a list of strings")
+
+        normalized = tuple(_RuleRegistry._normalize_scope(scope) for scope in scopes if scope.strip())
+        return normalized or default_chain
+
+    @staticmethod
+    def _scope_rank(scope: str, scope_chain: Sequence[str]) -> int:
+        normalized_scope = _RuleRegistry._normalize_scope(scope)
+        for index, item in enumerate(scope_chain):
+            if _RuleRegistry._normalize_scope(item) == normalized_scope:
+                return index
+        return -1
 
     @staticmethod
     def _parse_entity_rules(config: dict) -> List[_EntityRule]:
@@ -428,11 +811,19 @@ class _RuleRegistry:
             if not isinstance(target, str) or not target.strip():
                 raise ConfigurationError(f"mapping_list[{index}].target must be a non-empty string")
 
+            scope = str(item.get("scope", "global")).strip() or "global"
+            priority = item.get("priority", 0)
+            if isinstance(priority, bool) or not isinstance(priority, int):
+                raise ConfigurationError(f"mapping_list[{index}].priority must be an integer")
+
             parsed_mappings.append(
                 _TermMapping(
                     source=source,
                     target=target,
                     remark=str(item.get("remark", "")),
+                    scope=_RuleRegistry._normalize_scope(scope),
+                    priority=priority,
+                    enabled=bool(item.get("enabled", True)),
                 )
             )
 
@@ -474,9 +865,21 @@ class _PreprocessPipeline:
     def __init__(self, registry: _RuleRegistry):
         self._registry = registry
 
-    def process(self, query: str) -> PreprocessResult:
+    def process(
+        self,
+        query: str,
+        context: Optional[dict] = None,
+        mode: str = "full",
+        ambiguity_resolver: Optional[AmbiguityResolver] = None,
+    ) -> PreprocessResult:
         if not isinstance(query, str):
             raise TypeError("query must be a string")
+        if context is not None and not isinstance(context, dict):
+            raise TypeError("context must be a dictionary or None")
+        if not isinstance(mode, str):
+            raise TypeError("mode must be a string")
+        if mode not in ("full", "identify_only"):
+            raise ValueError("mode must be one of: full, identify_only")
 
         if not query:
             return {
@@ -484,10 +887,27 @@ class _PreprocessPipeline:
                 "processed_query": query,
                 "recognized_entities": [],
                 "term_records": [],
+                "ambiguous_terms": [],
+                "ambiguity_decisions": [],
             }
 
         recognized_entities, segments = self._registry.extract_entities(query)
-        processed_segments, term_records = self._registry.replace_terms(segments)
+
+        if mode == "identify_only":
+            return {
+                "original_query": query,
+                "processed_query": query,
+                "recognized_entities": recognized_entities,
+                "term_records": [],
+                "ambiguous_terms": [],
+                "ambiguity_decisions": [],
+            }
+
+        processed_segments, term_records, ambiguous_terms, ambiguity_decisions = self._registry.replace_terms(
+            segments,
+            context=context,
+            ambiguity_resolver=ambiguity_resolver,
+        )
         processed_query = "".join(segment.text for segment in processed_segments)
 
         if term_records:
@@ -498,6 +918,8 @@ class _PreprocessPipeline:
             "processed_query": processed_query,
             "recognized_entities": recognized_entities,
             "term_records": term_records,
+            "ambiguous_terms": ambiguous_terms,
+            "ambiguity_decisions": ambiguity_decisions,
         }
 
 

@@ -1,16 +1,26 @@
 """Enterprise query preprocessor package."""
 
 from .preprocessor import (
+    AmbiguousCandidateRecord,
+    AmbiguousTermRecord,
     ConfigurationError,
     EntityRecord,
     EnterpriseQueryPreprocessor,
     PreprocessResult,
     TermRecord,
 )
+from .profile_repository import ConfigProfileRepository, ProfileConfig, ProfileResolver
+from .profile_repository import default_profile_resolver
 
 __all__ = [
     "EnterpriseQueryPreprocessor",
+    "ConfigProfileRepository",
+    "ProfileConfig",
+    "ProfileResolver",
+    "default_profile_resolver",
     "ConfigurationError",
+    "AmbiguousCandidateRecord",
+    "AmbiguousTermRecord",
     "EntityRecord",
     "TermRecord",
     "PreprocessResult",

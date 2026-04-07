@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "default_profile": "global",
+  "profiles": {
+    "global": {
+      "scope_chain": ["global", "domain", "profile", "local"],
+      "regex_config": {
+        "schema_version": 1,
+        "entity_rules": []
+      },
+      "term_config": {
+        "schema_version": 1,
+        "mapping_list": [
+          {
+            "source": "崩了",
+            "target": "系统异常",
+            "scope": "global",
+            "priority": 1,
+            "enabled": true
+          }
+        ]
+      },
+      "enhance_config": {
+        "schema_version": 1,
+        "enhance_style": "inline",
+        "enhance_label": "术语映射"
+      }
+    },
+    "default": {
+      "extends": "global",
+      "description": "Default profile mirrors global behavior."
+    },
+    "customer_service": {
+      "extends": "global",
+      "scope_chain": ["global", "customer_service"],
+      "term_config": {
+        "schema_version": 1,
+        "mapping_list": [
+          {
+            "source": "回单",
+            "target": "客服回单",
+            "scope": "customer_service",
+            "priority": 10,
+            "enabled": true
+          }
+        ]
+      }
+    },
+    "finance": {
+      "extends": "global",
+      "scope_chain": ["global", "finance"],
+      "term_config": {
+        "schema_version": 1,
+        "mapping_list": [
+          {
+            "source": "回单",
+            "target": "财务回单",
+            "scope": "finance",
+            "priority": 10,
+            "enabled": true
+          }
+        ]
+      }
+    }
+  }
+}

@@ -6,6 +6,26 @@
 2. 它为什么这样设计
 3. 如何接入到现有系统
 4. 怎么用它提升实体召回和术语召回
+5. 如果后续要扩展歧义策略，如何先保持轻量
+
+如果你现在只想先接入基础能力，建议先看第 4 节“处理流程说明”和第 5 节“接入方式”。
+如果这已经够用，你可以先停在这里，不必继续往后看高级扩展章节。
+
+---
+
+## 1.1 从用户角度先看懂它
+
+如果你是第一次接触这个库，可以先只记住一件事：
+
+> 它不是替检索系统做召回的，它是在检索前先把 query 变得更标准、更稳定。
+
+最常见的三个场景是：
+
+1. 用户输入的是手机号、错误码、产品编码，必须精准命中。
+2. 用户说的是口语或内部叫法，需要换成知识库标准术语。
+3. 用户同时包含实体和口语，希望两类问题一起解决。
+
+这就是为什么我们把它设计成“前置预处理层”。
 
 ---
 
@@ -17,6 +37,7 @@
 
 - `recognized_entities`：告诉下游哪些内容需要精确匹配
 - `processed_query`：把口语、缩写、内部叫法统一成标准术语，提升语义召回
+- `ambiguous_terms`：显式返回同一词条的多候选歧义项
 
 ### 核心价值
 
@@ -26,6 +47,10 @@
 - 用户使用口语、缩写、内部叫法，和知识库里的专业术语不一致
 
 这个库的价值在于：**把“哪些词必须精准匹配”这件事标准化，并把语义归一也统一掉。**
+
+如果你想先统一命名，再往下看实现和接入，建议先阅读 [术语体系约定](terminology.md)。
+如果你更关心后续怎么把它扩展到多作用域、多上下文、多层级覆盖，请继续看 [多作用域与上下文增强方案](advanced_scope_context_roadmap.md)。
+如果你希望把它升级为多 profile 配置仓，请看 [多 Profile 配置仓接入指南](profile_repository_guide.md)。
 
 ---
 
@@ -53,6 +78,12 @@
 
 这样业务方修改词典时，不需要改代码，只需要改配置。
 
+术语词典里的 mapping 现在还可以选配：
+
+- `scope`：作用域名，默认 `global`
+- `priority`：同源词条冲突时的优先级
+- `enabled`：是否启用
+
 ### 2.3 结构化输出优先
 
 库不只返回“处理后的句子”，还返回结构化结果：
@@ -68,6 +99,8 @@
 - 方便日志和审计
 - 方便做高亮和命中分析
 - 方便单测和回归验证
+
+补充说明：`term_records` 会保留每一次出现的替换记录；如果后续要拼接增强后缀，展示层可以按 `(source, target)` 去重，但这和 `term_records` 的语义是分开的。
 
 ### 2.4 流水线式处理
 
@@ -85,6 +118,26 @@
 - 实体不会被术语替换误改
 - 非实体文本又能完成标准化
 
+### 2.5 轻量扩展优先
+
+对于歧义处理这类更容易演进成“策略系统”的能力，当前建议保持轻量：
+
+- 先稳定 `ambiguous_terms` 的结构化输出
+- 默认保持保守，不强行替用户决策
+- 如果业务需要，再由外部传入一个可选的函数式 hook
+
+这样既不会把预处理库做重，也不会阻断后续扩展。
+
+### 2.6 先解决什么，再解决什么
+
+如果从接入顺序看，这个库的价值可以分成三层：
+
+1. **最基础层**：实体识别、术语替换、增强输出
+2. **常用增强层**：`identify_only`、`context`、`scope_chain`、多 profile
+3. **高级扩展层**：`ambiguity_resolver`、自定义 loader、自定义 resolver
+
+建议业务方先用最基础层跑通，再决定要不要继续往下看。
+
 ---
 
 ## 3. 当前能力边界
@@ -98,6 +151,7 @@
 - 术语映射替换
 - 术语增强后缀拼接
 - 结构化结果输出
+- 歧义结果输出
 - 配置版本校验
 - 配置注入和文件注入两种使用方式
 
@@ -111,6 +165,12 @@
 - 对实体做关键词精确匹配
 - 对 `processed_query` 做向量检索
 - 融合排序后返回结果
+
+歧义处理也遵循同样的边界：
+
+- 库负责暴露歧义候选
+- 下游或集成方根据业务上下文做最终决策
+- 当前阶段不要把“理解业务”的职责塞进预处理库里
 
 ---
 
@@ -148,9 +208,149 @@ E005报错，CRM登不上怎么办
   "term_records": [
     {"source": "CRM", "target": "客户管理系统"},
     {"source": "登不上", "target": "登录失败"}
-  ]
+  ],
+  "ambiguity_decisions": [],
+  "ambiguous_terms": []
 }
 ```
+
+这里再次强调一次：`term_records` 记录的是“发生了哪些替换、发生了多少次”，而增强后缀只是“给用户看的展示摘要”，可以为了可读性去重，两者不要混用。
+如果启用了 `ambiguity_resolver`，`ambiguity_decisions` 会记录 hook 的决策结果，`ambiguous_terms` 则继续保留没有被消解掉的歧义项。
+
+### 4.1 再看几个最基础的例子
+
+#### 例子 A：手机号
+
+输入：
+
+```text
+13812345678是哪个电话
+```
+
+输出重点：
+
+- `recognized_entities` 里会有手机号
+- `processed_query` 基本不变
+
+完整输出：
+
+```json
+{
+  "original_query": "13812345678是哪个电话",
+  "processed_query": "13812345678是哪个电话",
+  "recognized_entities": [
+    {
+      "text": "13812345678",
+      "entity_type": "手机号",
+      "start": 0,
+      "end": 11,
+      "rule_name": "手机号"
+    }
+  ],
+  "term_records": [],
+  "ambiguity_decisions": [],
+  "ambiguous_terms": []
+}
+```
+
+#### 例子 B：口语问法
+
+输入：
+
+```text
+系统崩了怎么处理
+```
+
+输出重点：
+
+- `崩了` 会被换成 `系统异常`
+- 增强说明会附在后面
+
+完整输出：
+
+```json
+{
+  "original_query": "系统崩了怎么处理",
+  "processed_query": "系统系统异常怎么处理【术语映射：崩了=系统异常】",
+  "recognized_entities": [],
+  "term_records": [
+    {
+      "source": "崩了",
+      "target": "系统异常"
+    }
+  ],
+  "ambiguity_decisions": [],
+  "ambiguous_terms": []
+}
+```
+
+#### 例子 C：实体 + 口语
+
+输入：
+
+```text
+E005报错，CRM登不上怎么办
+```
+
+输出重点：
+
+- `E005` 被识别并保护
+- `CRM`、`登不上` 被标准化
+- 同时兼顾精准匹配和语义召回
+
+完整输出：
+
+```json
+{
+  "original_query": "E005报错，CRM登不上怎么办",
+  "processed_query": "E005报错，客户管理系统登录失败怎么办【术语映射：CRM=客户管理系统，登不上=登录失败】",
+  "recognized_entities": [
+    {
+      "text": "E005",
+      "entity_type": "错误码",
+      "start": 0,
+      "end": 4,
+      "rule_name": "错误码"
+    }
+  ],
+  "term_records": [
+    {
+      "source": "CRM",
+      "target": "客户管理系统"
+    },
+    {
+      "source": "登不上",
+      "target": "登录失败"
+    }
+  ],
+  "ambiguity_decisions": [],
+  "ambiguous_terms": []
+}
+```
+
+### 4.2 返回字段说明
+
+为了让接入方一眼看懂结果结构，这里把最常见的返回字段单独列出来：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `original_query` | string | 用户输入的原始 query，原样保留，方便审计和回放 |
+| `processed_query` | string | 预处理后的 query，可能包含术语替换和增强后缀 |
+| `recognized_entities` | array | 识别出的实体列表，实体是结构化对象，带位置和规则信息 |
+| `term_records` | array | 每一次真实发生的术语替换记录，按出现次数保留 |
+| `ambiguity_decisions` | array | 如果启用了歧义 hook，这里记录 hook 的决策过程 |
+| `ambiguous_terms` | array | 仍然无法唯一决策的歧义候选项 |
+
+如果你只是想先做最基础接入，先看这三个字段就够了：
+
+- `processed_query`
+- `recognized_entities`
+- `term_records`
+
+如果你要把它接到检索链路里，再继续关心：
+
+- `ambiguity_decisions`
+- `ambiguous_terms`
 
 ---
 
@@ -206,6 +406,88 @@ enhance_config = {
 
 preprocessor = EnterpriseQueryPreprocessor.from_config_dicts(regex_config, term_config, enhance_config)
 ```
+
+### 5.3 只识别不替换
+
+如果某些系统只想识别实体，不想做术语替换和增强，可以使用：
+
+```python
+result = preprocessor.process("E005报错，CRM登不上怎么办", mode="identify_only")
+```
+
+此时：
+
+- `processed_query` 保持原文
+- `recognized_entities` 正常返回
+- `term_records` 为空
+- `ambiguous_terms` 为空
+
+### 5.4 上下文驱动的作用域选择
+
+`process()` 支持可选 `context` 入参。当前实现会读取 `context["scope_chain"]` 作为该次请求的作用域优先级链。
+
+例如：
+
+```python
+context = {
+    "system": "customer_service",
+    "scenario": "search",
+    "profile": "customer_service_default",
+    "scope_chain": ["finance", "customer_service"],
+}
+```
+
+调用方可以在自己的接入层里先把业务语义映射成 `scope_chain`，再交给库处理。
+
+---
+
+## 6. 一个完整的 quickstart
+
+下面这个示例把最常见的接入动作串起来：
+
+- 使用 profile repository 加载多套配置
+- 通过 `context.profile_name` 选择目标 profile
+- 传入 `scope_chain` 做作用域优先级控制
+- 必要时切换到 `mode="identify_only"`
+
+```python
+from enterprise_query_preprocessor import ConfigProfileRepository, EnterpriseQueryPreprocessor
+
+repository = ConfigProfileRepository.from_manifest_path("examples/profile_repository.json")
+preprocessor = EnterpriseQueryPreprocessor.from_profile_repository(repository)
+
+result = preprocessor.process(
+    "E005报错，CRM登不上怎么办",
+    context={
+        "profile_name": "customer_service",
+        "scope_chain": ["global", "customer_service"],
+    },
+)
+
+identify_only_result = preprocessor.process(
+    "E005报错，CRM登不上怎么办",
+    context={"profile_name": "customer_service"},
+    mode="identify_only",
+)
+```
+
+这个 quickstart 的设计目标是：
+
+- 让系统先选对 profile
+- 再按该 profile 的 scope 规则完成术语标准化
+- 如果某条术语存在歧义，就由 `ambiguous_terms` 显式返回
+- 如果某个系统只想做实体识别，就用 `identify_only`
+
+### 6.1 推荐的接入顺序
+
+如果你要把它接进现有系统，建议按这个顺序做：
+
+1. 先只接 `process(query)`
+2. 再补 `context.profile_name`
+3. 再补 `scope_chain`
+4. 最后根据业务需要切换 `mode="identify_only"`
+
+这样最容易验证每一层改动带来的效果。
 
 ---
 
@@ -316,6 +598,101 @@ flowchart LR
 3. 对 `processed_query` 做向量召回
 4. 对结果进行融合排序
 5. 返回最终 chunk
+
+### 7.4 歧义先在应用侧试跑
+
+当前库已经支持一个轻量的可选 `ambiguity_resolver` hook。  
+如果你想先验证业务策略，也可以先在应用侧用 `ambiguous_terms` 试跑，再决定要不要接库内 hook。
+
+#### 7.4.1 30 秒最小接入
+
+如果你只想先把它跑起来，最小写法可以这么接：
+
+```python
+from enterprise_query_preprocessor import EnterpriseQueryPreprocessor
+
+
+def ambiguity_resolver(ambiguous_term, context):
+    for scope in (context or {}).get("scope_chain", []):
+        for candidate in ambiguous_term["candidates"]:
+            if candidate["scope"] == scope:
+                return {
+                    "action": "replace",
+                    "target": candidate["target"],
+                    "reason": f"matched_scope:{scope}",
+                }
+    return {"action": "keep_original", "reason": "ambiguous"}
+
+
+preprocessor = EnterpriseQueryPreprocessor.from_config_dicts(
+    {
+        "schema_version": 1,
+        "entity_rules": [],
+    },
+    {
+        "schema_version": 1,
+        "mapping_list": [
+            {"source": "回单", "target": "财务回单", "scope": "global", "priority": 1, "enabled": True},
+            {"source": "回单", "target": "客服回单", "scope": "global", "priority": 1, "enabled": True},
+        ],
+    },
+    {
+        "schema_version": 1,
+        "enhance_style": "inline",
+        "enhance_label": "术语映射",
+    },
+)
+
+result = preprocessor.process(
+    "回单",
+    context={"scope_chain": ["global"]},
+    ambiguity_resolver=ambiguity_resolver,
+)
+```
+
+这个最小版本的要点只有三个：
+
+- 你提供一个函数
+- 库把歧义项传给你
+- 你决定是 `replace` 还是 `keep_original`
+
+下面是一个最小应用侧模板：
+
+```python
+def choose_ambiguity(ambiguous_term, context):
+    candidates = ambiguous_term["candidates"]
+    if not candidates:
+        return {"action": "keep_original", "reason": "no_candidates"}
+
+    if len(candidates) == 1:
+        return {
+            "action": "replace",
+            "target": candidates[0]["target"],
+            "reason": "single_candidate",
+        }
+
+    scope_chain = (context or {}).get("scope_chain", [])
+    for scope in scope_chain:
+        for candidate in candidates:
+            if candidate["scope"] == scope:
+                return {
+                    "action": "replace",
+                    "target": candidate["target"],
+                    "reason": f"matched_scope:{scope}",
+                }
+
+    return {
+        "action": "keep_original",
+        "reason": "ambiguous",
+        "candidates": candidates,
+    }
+```
+
+这个模板的意义是：
+
+- 先让业务方验证策略是否有效
+- 不把库立即做成重策略引擎
+- 保持后续向 `ambiguity_resolver` 或更重策略框架演进的空间
 
 ---
 

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 
 
-from enterprise_query_preprocessor import EnterpriseQueryPreprocessor
+from enterprise_query_preprocessor import ConfigProfileRepository, EnterpriseQueryPreprocessor
 from enterprise_query_preprocessor.preprocessor import ConfigurationError
 
 
@@ -11,6 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 REGEX_CONFIG = ROOT / "configs" / "regex_config.json"
 TERM_CONFIG = ROOT / "configs" / "term_mapping.json"
 ENHANCE_CONFIG = ROOT / "configs" / "enhance_config.json"
+PROFILE_REPOSITORY = ROOT / "examples" / "profile_repository.json"
 
 
 class EnterpriseQueryPreprocessorTests(unittest.TestCase):
@@ -149,6 +150,689 @@ class EnterpriseQueryPreprocessorTests(unittest.TestCase):
                 {"source": "登不上", "target": "登录失败"},
             ],
         )
+
+    def test_identify_only_mode_keeps_original_text(self):
+        result = self.preprocessor.process(
+            "E005报错，CRM登不上怎么办",
+            mode="identify_only",
+        )
+
+        self.assertEqual(result["original_query"], "E005报错，CRM登不上怎么办")
+        self.assertEqual(result["processed_query"], "E005报错，CRM登不上怎么办")
+        self.assertEqual(
+            result["recognized_entities"],
+            [
+                {
+                    "text": "E005",
+                    "entity_type": "错误码",
+                    "start": 0,
+                    "end": 4,
+                    "rule_name": "错误码",
+                }
+            ],
+        )
+        self.assertEqual(result["term_records"], [])
+        self.assertEqual(result["ambiguous_terms"], [])
+
+    def test_empty_query_returns_empty_result(self):
+        result = self.preprocessor.process("")
+
+        self.assertEqual(result["original_query"], "")
+        self.assertEqual(result["processed_query"], "")
+        self.assertEqual(result["recognized_entities"], [])
+        self.assertEqual(result["term_records"], [])
+        self.assertEqual(result["ambiguous_terms"], [])
+
+    def test_process_rejects_invalid_query_type(self):
+        with self.assertRaises(TypeError):
+            self.preprocessor.process(123)  # type: ignore[arg-type]
+
+    def test_process_rejects_invalid_context_type(self):
+        with self.assertRaises(TypeError):
+            self.preprocessor.process("E005报错", context="crm")  # type: ignore[arg-type]
+
+    def test_process_rejects_invalid_mode_type(self):
+        with self.assertRaises(TypeError):
+            self.preprocessor.process("E005报错", mode=1)  # type: ignore[arg-type]
+
+    def test_process_rejects_unknown_mode_value(self):
+        with self.assertRaises(ValueError):
+            self.preprocessor.process("E005报错", mode="unknown")
+
+    def test_disabled_entity_and_term_rules_are_skipped(self):
+        regex_config = {
+            "schema_version": 1,
+            "entity_rules": [
+                {"name": "错误码", "regex": "E\\d{3}", "enabled": False},
+                {"name": "手机号", "regex": "1[3-9]\\d{9}", "enabled": True},
+            ],
+        }
+        term_config = {
+            "schema_version": 1,
+            "mapping_list": [
+                {"source": "CRM", "target": "客户管理系统", "scope": "global", "priority": 1, "enabled": False},
+                {"source": "登不上", "target": "登录失败", "scope": "global", "priority": 1, "enabled": True},
+            ],
+        }
+        enhance_config = {
+            "schema_version": 1,
+            "enhance_style": "inline",
+            "enhance_label": "术语映射",
+        }
+
+        preprocessor = EnterpriseQueryPreprocessor.from_config_dicts(
+            regex_config,
+            term_config,
+            enhance_config,
+        )
+        result = preprocessor.process("E005和CRM都登不上，13812345678")
+
+        self.assertEqual(
+            result["processed_query"],
+            "E005和CRM都登录失败，13812345678【术语映射：登不上=登录失败】",
+        )
+        self.assertEqual(
+            result["recognized_entities"],
+            [
+                {
+                    "text": "13812345678",
+                    "entity_type": "手机号",
+                    "start": 13,
+                    "end": 24,
+                    "rule_name": "手机号",
+                }
+            ],
+        )
+        self.assertEqual(
+            result["term_records"],
+            [{"source": "登不上", "target": "登录失败"}],
+        )
+
+    def test_scope_priority_prefers_local_by_default(self):
+        regex_config = {
+            "schema_version": 1,
+            "entity_rules": [],
+        }
+        term_config = {
+            "schema_version": 1,
+            "mapping_list": [
+                {"source": "回单", "target": "全局回单", "scope": "global", "priority": 1, "enabled": True},
+                {"source": "回单", "target": "领域回单", "scope": "domain", "priority": 1, "enabled": True},
+                {"source": "回单", "target": "画像回单", "scope": "profile", "priority": 1, "enabled": True},
+                {"source": "回单", "target": "局部回单", "scope": "local", "priority": 1, "enabled": True},
+            ],
+        }
+        enhance_config = {
+            "schema_version": 1,
+            "enhance_style": "inline",
+            "enhance_label": "术语映射",
+        }
+
+        preprocessor = EnterpriseQueryPreprocessor.from_config_dicts(
+            regex_config,
+            term_config,
+            enhance_config,
+        )
+        result = preprocessor.process("回单")
+
+        self.assertEqual(result["processed_query"], "局部回单【术语映射：回单=局部回单】")
+        self.assertEqual(result["term_records"], [{"source": "回单", "target": "局部回单"}])
+        self.assertEqual(result["ambiguous_terms"], [])
+
+    def test_context_scope_chain_can_prefer_custom_scopes(self):
+        regex_config = {
+            "schema_version": 1,
+            "entity_rules": [],
+        }
+        term_config = {
+            "schema_version": 1,
+            "mapping_list": [
+                {"source": "回单", "target": "财务回单", "scope": "finance", "priority": 1, "enabled": True},
+                {"source": "回单", "target": "客服回单", "scope": "customer_service", "priority": 1, "enabled": True},
+            ],
+        }
+        enhance_config = {
+            "schema_version": 1,
+            "enhance_style": "inline",
+            "enhance_label": "术语映射",
+        }
+
+        preprocessor = EnterpriseQueryPreprocessor.from_config_dicts(
+            regex_config,
+            term_config,
+            enhance_config,
+        )
+        result = preprocessor.process(
+            "回单",
+            context={
+                "system": "customer_service",
+                "scenario": "search",
+                "profile": "customer_service_default",
+                "scope_chain": ["finance", "customer_service"],
+            },
+        )
+
+        self.assertEqual(result["processed_query"], "客服回单【术语映射：回单=客服回单】")
+        self.assertEqual(result["term_records"], [{"source": "回单", "target": "客服回单"}])
+        self.assertEqual(result["ambiguous_terms"], [])
+
+    def test_ambiguous_terms_are_reported_when_top_rank_ties(self):
+        regex_config = {
+            "schema_version": 1,
+            "entity_rules": [],
+        }
+        term_config = {
+            "schema_version": 1,
+            "mapping_list": [
+                {"source": "回单", "target": "财务回单", "scope": "global", "priority": 1, "enabled": True},
+                {"source": "回单", "target": "客服回单", "scope": "global", "priority": 1, "enabled": True},
+                {"source": "查不到", "target": "数据未返回", "scope": "global", "priority": 1, "enabled": True},
+            ],
+        }
+        enhance_config = {
+            "schema_version": 1,
+            "enhance_style": "inline",
+            "enhance_label": "术语映射",
+        }
+
+        preprocessor = EnterpriseQueryPreprocessor.from_config_dicts(
+            regex_config,
+            term_config,
+            enhance_config,
+        )
+        result = preprocessor.process("回单查不到")
+
+        self.assertEqual(result["processed_query"], "回单数据未返回【术语映射：查不到=数据未返回】")
+        self.assertEqual(result["term_records"], [{"source": "查不到", "target": "数据未返回"}])
+        self.assertEqual(len(result["ambiguous_terms"]), 1)
+        self.assertEqual(result["ambiguous_terms"][0]["source"], "回单")
+        self.assertIsNone(result["ambiguous_terms"][0]["matched_scope"])
+        self.assertEqual(
+            result["ambiguous_terms"][0]["candidates"],
+            [
+                {"target": "财务回单", "scope": "global", "priority": 1},
+                {"target": "客服回单", "scope": "global", "priority": 1},
+            ],
+        )
+
+    def test_ambiguity_resolver_can_replace_candidate(self):
+        regex_config = {
+            "schema_version": 1,
+            "entity_rules": [],
+        }
+        term_config = {
+            "schema_version": 1,
+            "mapping_list": [
+                {"source": "回单", "target": "财务回单", "scope": "finance", "priority": 1, "enabled": True},
+                {"source": "回单", "target": "客服回单", "scope": "customer_service", "priority": 1, "enabled": True},
+            ],
+        }
+        enhance_config = {
+            "schema_version": 1,
+            "enhance_style": "inline",
+            "enhance_label": "术语映射",
+        }
+
+        def resolver(ambiguous_term, context):
+            return {
+                "action": "replace",
+                "target": "客服回单",
+                "reason": "choose_customer_service",
+            }
+
+        preprocessor = EnterpriseQueryPreprocessor.from_config_dicts(
+            regex_config,
+            term_config,
+            enhance_config,
+        )
+        result = preprocessor.process(
+            "回单",
+            context={"scope_chain": ["global"]},
+            ambiguity_resolver=resolver,
+        )
+
+        self.assertEqual(result["processed_query"], "客服回单【术语映射：回单=客服回单】")
+        self.assertEqual(result["term_records"], [{"source": "回单", "target": "客服回单"}])
+        self.assertEqual(result["ambiguous_terms"], [])
+        self.assertEqual(
+            result["ambiguity_decisions"],
+            [
+                {
+                    "source": "回单",
+                    "action": "replace",
+                    "target": "客服回单",
+                    "reason": "choose_customer_service",
+                }
+            ],
+        )
+
+    def test_ambiguity_resolver_keep_original_records_decision(self):
+        regex_config = {
+            "schema_version": 1,
+            "entity_rules": [],
+        }
+        term_config = {
+            "schema_version": 1,
+            "mapping_list": [
+                {"source": "回单", "target": "财务回单", "scope": "global", "priority": 1, "enabled": True},
+                {"source": "回单", "target": "客服回单", "scope": "global", "priority": 1, "enabled": True},
+            ],
+        }
+        enhance_config = {
+            "schema_version": 1,
+            "enhance_style": "inline",
+            "enhance_label": "术语映射",
+        }
+
+        def resolver(ambiguous_term, context):
+            return {
+                "action": "keep_original",
+                "reason": "needs_review",
+            }
+
+        preprocessor = EnterpriseQueryPreprocessor.from_config_dicts(
+            regex_config,
+            term_config,
+            enhance_config,
+        )
+        result = preprocessor.process(
+            "回单",
+            context={"scope_chain": ["global"]},
+            ambiguity_resolver=resolver,
+        )
+
+        self.assertEqual(result["processed_query"], "回单")
+        self.assertEqual(result["term_records"], [])
+        self.assertEqual(len(result["ambiguous_terms"]), 1)
+        self.assertEqual(
+            result["ambiguity_decisions"],
+            [
+                {
+                    "source": "回单",
+                    "action": "keep_original",
+                    "reason": "needs_review",
+                }
+            ],
+        )
+
+    def test_profile_repository_can_inherit_and_select_profile(self):
+        manifest = {
+            "schema_version": 1,
+            "default_profile": "global",
+            "profiles": {
+                "global": {
+                    "scope_chain": ["global", "domain", "profile", "local"],
+                    "regex_config": {
+                        "schema_version": 1,
+                        "entity_rules": [],
+                    },
+                    "term_config": {
+                        "schema_version": 1,
+                        "mapping_list": [
+                            {"source": "崩了", "target": "系统异常", "scope": "global", "priority": 1, "enabled": True}
+                        ],
+                    },
+                    "enhance_config": {
+                        "schema_version": 1,
+                        "enhance_style": "inline",
+                        "enhance_label": "术语映射",
+                    },
+                },
+                "customer_service": {
+                    "extends": "global",
+                    "scope_chain": ["global", "customer_service"],
+                    "term_config": {
+                        "schema_version": 1,
+                        "mapping_list": [
+                            {"source": "回单", "target": "客服回单", "scope": "customer_service", "priority": 10, "enabled": True}
+                        ],
+                    },
+                },
+            },
+        }
+
+        repository = ConfigProfileRepository.from_manifest_dict(manifest)
+        preprocessor = EnterpriseQueryPreprocessor.from_profile_repository(repository)
+        result = preprocessor.process("回单崩了", context={"profile": "customer_service"})
+
+        self.assertEqual(
+            result["processed_query"],
+            "客服回单系统异常【术语映射：回单=客服回单，崩了=系统异常】",
+        )
+        self.assertEqual(
+            result["term_records"],
+            [
+                {"source": "回单", "target": "客服回单"},
+                {"source": "崩了", "target": "系统异常"},
+            ],
+        )
+        self.assertEqual(result["ambiguous_terms"], [])
+
+    def test_profile_resolver_callable_can_route_by_tenant(self):
+        manifest = {
+            "schema_version": 1,
+            "default_profile": "global",
+            "profiles": {
+                "global": {
+                    "scope_chain": ["global", "domain", "profile", "local"],
+                    "regex_config": {
+                        "schema_version": 1,
+                        "entity_rules": [],
+                    },
+                    "term_config": {
+                        "schema_version": 1,
+                        "mapping_list": [
+                            {"source": "查不到", "target": "数据未返回", "scope": "global", "priority": 1, "enabled": True}
+                        ],
+                    },
+                    "enhance_config": {
+                        "schema_version": 1,
+                        "enhance_style": "inline",
+                        "enhance_label": "术语映射",
+                    },
+                },
+                "finance": {
+                    "extends": "global",
+                    "scope_chain": ["global", "finance"],
+                    "term_config": {
+                        "schema_version": 1,
+                        "mapping_list": [
+                            {"source": "回单", "target": "财务回单", "scope": "finance", "priority": 20, "enabled": True}
+                        ],
+                    },
+                },
+            },
+        }
+
+        def resolver(context, repository):
+            if isinstance(context, dict) and context.get("tenant") == "finance":
+                return "finance"
+            return repository.default_profile
+
+        repository = ConfigProfileRepository.from_manifest_dict(manifest)
+        preprocessor = EnterpriseQueryPreprocessor.from_profile_repository(repository, resolver)
+        result = preprocessor.process("回单查不到", context={"tenant": "finance"})
+
+        self.assertEqual(
+            result["processed_query"],
+            "财务回单数据未返回【术语映射：回单=财务回单，查不到=数据未返回】",
+        )
+        self.assertEqual(
+            result["term_records"],
+            [
+                {"source": "回单", "target": "财务回单"},
+                {"source": "查不到", "target": "数据未返回"},
+            ],
+        )
+        self.assertEqual(result["ambiguous_terms"], [])
+
+    def test_custom_resolver_none_falls_back_to_default_resolver(self):
+        manifest = {
+            "schema_version": 1,
+            "default_profile": "global",
+            "profiles": {
+                "global": {
+                    "scope_chain": ["global", "domain", "profile", "local"],
+                    "regex_config": {
+                        "schema_version": 1,
+                        "entity_rules": [],
+                    },
+                    "term_config": {
+                        "schema_version": 1,
+                        "mapping_list": [
+                            {"source": "崩了", "target": "系统异常", "scope": "global", "priority": 1, "enabled": True}
+                        ],
+                    },
+                    "enhance_config": {
+                        "schema_version": 1,
+                        "enhance_style": "inline",
+                        "enhance_label": "术语映射",
+                    },
+                },
+                "finance": {
+                    "extends": "global",
+                    "scope_chain": ["global", "finance"],
+                    "term_config": {
+                        "schema_version": 1,
+                        "mapping_list": [
+                            {"source": "回单", "target": "财务回单", "scope": "finance", "priority": 20, "enabled": True}
+                        ],
+                    },
+                },
+            },
+        }
+
+        def resolver(context, repository):
+            return None
+
+        repository = ConfigProfileRepository.from_manifest_dict(manifest)
+        preprocessor = EnterpriseQueryPreprocessor.from_profile_repository(repository, resolver)
+        result = preprocessor.process("回单崩了", context={"profile": "finance"})
+
+        self.assertEqual(
+            result["processed_query"],
+            "财务回单系统异常【术语映射：回单=财务回单，崩了=系统异常】",
+        )
+
+    def test_profile_repository_default_resolver_matches_single_config(self):
+        single_result = self.preprocessor.process("E005报错，CRM登不上怎么办")
+
+        manifest = {
+            "schema_version": 1,
+            "default_profile": "default",
+            "profiles": {
+                "default": {
+                    "scope_chain": ["global", "domain", "profile", "local"],
+                    "regex_config": {
+                        "schema_version": 1,
+                        "entity_rules": [
+                            {"name": "错误码", "regex": "[A-Za-z]{1,4}\\d{1,5}|ERR-\\d+", "enabled": True},
+                        ],
+                    },
+                    "term_config": {
+                        "schema_version": 1,
+                        "mapping_list": [
+                            {"source": "CRM", "target": "客户管理系统", "scope": "global", "priority": 1, "enabled": True},
+                            {"source": "登不上", "target": "登录失败", "scope": "global", "priority": 1, "enabled": True},
+                        ],
+                    },
+                    "enhance_config": {
+                        "schema_version": 1,
+                        "enhance_style": "inline",
+                        "enhance_label": "术语映射",
+                    },
+                },
+            },
+        }
+
+        repository = ConfigProfileRepository.from_manifest_dict(manifest)
+        preprocessor = EnterpriseQueryPreprocessor.from_profile_repository(repository)
+        repository_result = preprocessor.process("E005报错，CRM登不上怎么办")
+
+        self.assertEqual(repository_result, single_result)
+
+    def test_profile_repository_default_resolver_uses_context_profile(self):
+        repository = ConfigProfileRepository.from_manifest_path(str(PROFILE_REPOSITORY))
+        preprocessor = EnterpriseQueryPreprocessor.from_profile_repository(repository)
+
+        result = preprocessor.process("回单崩了", context={"profile": "finance"})
+
+        self.assertEqual(
+            result["processed_query"],
+            "财务回单系统异常【术语映射：回单=财务回单，崩了=系统异常】",
+        )
+        self.assertEqual(
+            result["term_records"],
+            [
+                {"source": "回单", "target": "财务回单"},
+                {"source": "崩了", "target": "系统异常"},
+            ],
+        )
+
+    def test_profile_repository_default_resolver_uses_context_profile_name(self):
+        repository = ConfigProfileRepository.from_manifest_path(str(PROFILE_REPOSITORY))
+        preprocessor = EnterpriseQueryPreprocessor.from_profile_repository(repository)
+
+        result = preprocessor.process("回单崩了", context={"profile_name": "finance"})
+
+        self.assertEqual(
+            result["processed_query"],
+            "财务回单系统异常【术语映射：回单=财务回单，崩了=系统异常】",
+        )
+
+    def test_profile_repository_manifest_path_example_is_loadable(self):
+        repository = ConfigProfileRepository.from_manifest_path(str(PROFILE_REPOSITORY))
+        preprocessor = EnterpriseQueryPreprocessor.from_profile_repository(repository)
+        result = preprocessor.process("回单崩了", context={"profile": "finance"})
+
+        self.assertEqual(
+            result["processed_query"],
+            "财务回单系统异常【术语映射：回单=财务回单，崩了=系统异常】",
+        )
+        self.assertEqual(
+            result["term_records"],
+            [
+                {"source": "回单", "target": "财务回单"},
+                {"source": "崩了", "target": "系统异常"},
+            ],
+        )
+
+    def test_profile_repository_scope_chain_string_is_supported(self):
+        manifest = {
+            "schema_version": 1,
+            "default_profile": "global",
+            "profiles": {
+                "global": {
+                    "scope_chain": "local",
+                    "regex_config": {
+                        "schema_version": 1,
+                        "entity_rules": [],
+                    },
+                    "term_config": {
+                        "schema_version": 1,
+                        "mapping_list": [
+                            {"source": "回单", "target": "全局回单", "scope": "global", "priority": 1, "enabled": True},
+                            {"source": "回单", "target": "局部回单", "scope": "local", "priority": 1, "enabled": True},
+                        ],
+                    },
+                    "enhance_config": {
+                        "schema_version": 1,
+                        "enhance_style": "inline",
+                        "enhance_label": "术语映射",
+                    },
+                }
+            },
+        }
+
+        repository = ConfigProfileRepository.from_manifest_dict(manifest)
+        preprocessor = EnterpriseQueryPreprocessor.from_profile_repository(repository)
+        result = preprocessor.process("回单")
+
+        self.assertEqual(result["processed_query"], "局部回单【术语映射：回单=局部回单】")
+        self.assertEqual(result["ambiguous_terms"], [])
+
+    def test_profile_repository_rejects_missing_manifest_file(self):
+        with self.assertRaises(ConfigurationError):
+            ConfigProfileRepository.from_manifest_path("/tmp/definitely-not-exist-profile-manifest.json")
+
+    def test_profile_repository_rejects_invalid_manifest_json(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=True, encoding="utf-8") as handle:
+            handle.write("{invalid json")
+            handle.flush()
+
+            with self.assertRaises(ConfigurationError):
+                ConfigProfileRepository.from_manifest_path(handle.name)
+
+    def test_profile_repository_rejects_empty_profiles_object(self):
+        with self.assertRaises(ConfigurationError):
+            ConfigProfileRepository.from_manifest_dict(
+                {
+                    "schema_version": 1,
+                    "default_profile": "global",
+                    "profiles": {},
+                }
+            )
+
+    def test_profile_repository_rejects_missing_default_profile(self):
+        with self.assertRaises(ConfigurationError):
+            ConfigProfileRepository.from_manifest_dict(
+                {
+                    "schema_version": 1,
+                    "default_profile": "missing",
+                    "profiles": {
+                        "global": {
+                            "scope_chain": ["global"],
+                            "regex_config": {"schema_version": 1, "entity_rules": []},
+                            "term_config": {"schema_version": 1, "mapping_list": []},
+                            "enhance_config": {"schema_version": 1, "enhance_style": "inline"},
+                        }
+                    },
+                }
+            )
+
+    def test_profile_repository_rejects_cyclic_inheritance(self):
+        with self.assertRaises(ConfigurationError):
+            ConfigProfileRepository.from_manifest_dict(
+                {
+                    "schema_version": 1,
+                    "default_profile": "a",
+                    "profiles": {
+                        "a": {
+                            "extends": "b",
+                            "regex_config": {"schema_version": 1, "entity_rules": []},
+                            "term_config": {"schema_version": 1, "mapping_list": []},
+                            "enhance_config": {"schema_version": 1, "enhance_style": "inline"},
+                        },
+                        "b": {
+                            "extends": "a",
+                            "regex_config": {"schema_version": 1, "entity_rules": []},
+                            "term_config": {"schema_version": 1, "mapping_list": []},
+                            "enhance_config": {"schema_version": 1, "enhance_style": "inline"},
+                        },
+                    },
+                }
+            )
+
+    def test_profile_repository_rejects_invalid_extends_type(self):
+        with self.assertRaises(ConfigurationError):
+            ConfigProfileRepository.from_manifest_dict(
+                {
+                    "schema_version": 1,
+                    "default_profile": "global",
+                    "profiles": {
+                        "global": {
+                            "extends": 123,
+                            "regex_config": {"schema_version": 1, "entity_rules": []},
+                            "term_config": {"schema_version": 1, "mapping_list": []},
+                            "enhance_config": {"schema_version": 1, "enhance_style": "inline"},
+                        }
+                    },
+                }
+            )
+
+    def test_profile_repository_rejects_unknown_resolved_profile(self):
+        manifest = {
+            "schema_version": 1,
+            "default_profile": "global",
+            "profiles": {
+                "global": {
+                    "scope_chain": ["global"],
+                    "regex_config": {"schema_version": 1, "entity_rules": []},
+                    "term_config": {"schema_version": 1, "mapping_list": []},
+                    "enhance_config": {"schema_version": 1, "enhance_style": "inline"},
+                }
+            },
+        }
+
+        repository = ConfigProfileRepository.from_manifest_dict(manifest)
+
+        def resolver(context, repo):
+            return "missing"
+
+        preprocessor = EnterpriseQueryPreprocessor.from_profile_repository(repository, resolver)
+
+        with self.assertRaises(ConfigurationError):
+            preprocessor.process("回单")
 
     def test_inline_enhancement_template_can_customize_label(self):
         regex_config = {
