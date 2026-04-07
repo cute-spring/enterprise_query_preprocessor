@@ -75,6 +75,16 @@ class EnterpriseQueryPreprocessorTests(unittest.TestCase):
 
         self.assertEqual(result["recognized_entities"], [])
 
+    def test_phone_number_is_filtered_in_work_order_context(self):
+        result = self.preprocessor.process("工单号13812345678查不到")
+
+        self.assertEqual(result["recognized_entities"], [])
+
+    def test_phone_number_is_filtered_in_customer_id_context(self):
+        result = self.preprocessor.process("客户编号13812345678有误")
+
+        self.assertEqual(result["recognized_entities"], [])
+
     def test_only_colloquial(self):
         result = self.preprocessor.process("系统崩了怎么处理")
 
