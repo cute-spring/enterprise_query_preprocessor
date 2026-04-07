@@ -134,9 +134,43 @@
 
 1. **最基础层**：实体识别、术语替换、增强输出
 2. **常用增强层**：`identify_only`、`context`、`scope_chain`、多 profile
-3. **高级扩展层**：`ambiguity_resolver`、自定义 loader、自定义 resolver
+3. **高级扩展层**：`ambiguity_resolver`、`EntityDetectionStrategy`、自定义 loader、自定义 resolver
 
 建议业务方先用最基础层跑通，再决定要不要继续往下看。
+
+### 2.7 什么时候用内置规则，什么时候用策略 hook
+
+建议把职责分开：
+
+- `regex_config.json` 适合表达稳定、明确、可配置的模式，比如手机号、固话、错误码、产品编码
+- `EntityDetectionStrategy` 适合表达需要额外上下文判断、跨字段判断、或者不方便直接写进正则的规则
+- 两者可以一起用，最终由库统一合并和去重
+
+如果你的规则只是“长什么样”，优先放进 `regex_config.json`。
+如果你的规则需要看更多上下文，或者要接入外部系统/特征判断，再考虑写成策略类。
+
+最重要的一点是：**策略 hook 是补充，不是替代**。默认行为仍然是内置规则可直接运行，用户没接策略也不应影响现有流程。
+
+### 2.8 什么时候不该用策略 hook
+
+下面这些情况，优先继续放在 `regex_config.json` 或已有规则层，不要先写策略类：
+
+- 规则只是在匹配固定形态，比如纯手机号、纯错误码、固定前缀编码
+- 规则可以通过少量负向关键词或边界条件解决
+- 规则不需要访问外部系统、不需要复杂状态
+- 规则只是某个业务方临时加的几个例外场景
+
+如果一开始就把这些规则都写成策略类，结果通常是：
+
+- 配置分散
+- 调试成本更高
+- 维护者很难看出规则本质
+
+更稳妥的顺序是：
+
+1. 先用内置正则和过滤规则解决
+2. 再把少量“确实不适合正则”的逻辑放进策略 hook
+3. 最后再考虑更复杂的组合策略
 
 ---
 
@@ -693,6 +727,58 @@ def choose_ambiguity(ambiguous_term, context):
 - 先让业务方验证策略是否有效
 - 不把库立即做成重策略引擎
 - 保持后续向 `ambiguity_resolver` 或更重策略框架演进的空间
+
+### 7.5 自定义实体检测策略
+
+如果内置正则已经能覆盖大部分场景，但你还需要额外的探测逻辑，可以实现
+`EntityDetectionStrategy`，然后通过 `entity_detection_strategies` 注入。
+
+适合它的场景通常是：
+
+- 需要看 query 以外的外部上下文
+- 需要做复杂的条件判断，而不是单纯的字符模式匹配
+- 需要和多个内部/外部策略一起参与实体抽取
+
+最小示例：
+
+```python
+from enterprise_query_preprocessor import EnterpriseQueryPreprocessor
+
+
+class MyCustomStrategy:
+    priority = 10
+
+    def detect(self, query, context=None):
+        token = "策略电话"
+        if token not in query:
+            return []
+        start = query.index(token)
+        return [
+            {
+                "text": token,
+                "entity_type": "自定义实体",
+                "start": start,
+                "end": start + len(token),
+                "rule_name": "自定义实体",
+            }
+        ]
+
+
+preprocessor = EnterpriseQueryPreprocessor.from_config_dicts(
+    {"schema_version": 1, "entity_rules": []},
+    {"schema_version": 1, "mapping_list": []},
+    {"schema_version": 1, "enhance_style": "inline"},
+    entity_detection_strategies=[MyCustomStrategy()],
+)
+
+print(preprocessor.process("请联系策略电话")["recognized_entities"])
+```
+
+建议约定：
+
+- 策略输出仍然遵守 `recognized_entities` 的结构化字段
+- 如果策略和内置规则命中了同一片段，仍然由库统一做去重和优先级选择
+- 如果没有接入策略，默认行为保持不变
 
 ---
 

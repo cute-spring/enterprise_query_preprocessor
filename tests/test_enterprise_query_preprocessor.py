@@ -14,6 +14,89 @@ ENHANCE_CONFIG = ROOT / "configs" / "enhance_config.json"
 PROFILE_REPOSITORY = ROOT / "examples" / "profile_repository.json"
 
 
+class InjectCustomEntityStrategy:
+    priority = 10
+
+    def detect(self, query, context=None):
+        if "策略电话" not in query:
+            return []
+        start = query.index("策略电话")
+        return [
+            {
+                "text": "策略电话",
+                "entity_type": "自定义实体",
+                "start": start,
+                "end": start + len("策略电话"),
+                "rule_name": "自定义实体",
+            }
+        ]
+
+
+class HighPriorityOverlapStrategy:
+    priority = 20
+
+    def detect(self, query, context=None):
+        if "策略码" not in query:
+            return []
+        start = query.index("策略码")
+        return [
+            {
+                "text": "策略码",
+                "entity_type": "高优先实体",
+                "start": start,
+                "end": start + len("策略码"),
+                "rule_name": "高优先实体",
+            }
+        ]
+
+
+class LowPriorityOverlapStrategy:
+    priority = 5
+
+    def detect(self, query, context=None):
+        if "策略码" not in query:
+            return []
+        start = query.index("策略码")
+        return [
+            {
+                "text": "策略码",
+                "entity_type": "低优先实体",
+                "start": start,
+                "end": start + len("策略码"),
+                "rule_name": "低优先实体",
+            }
+        ]
+
+
+class InvalidSpanStrategy:
+    priority = 1
+
+    def detect(self, query, context=None):
+        return [
+            {
+                "text": "策略电话",
+                "entity_type": "非法实体",
+                "start": 100,
+                "end": 200,
+                "rule_name": "非法实体",
+            }
+        ]
+
+
+class NonSequenceStrategy:
+    priority = 1
+
+    def detect(self, query, context=None):
+        return "not-a-sequence"
+
+
+class NonObjectStrategy:
+    priority = 1
+
+    def detect(self, query, context=None):
+        return ["not-an-object"]
+
+
 class EnterpriseQueryPreprocessorTests(unittest.TestCase):
     def setUp(self):
         self.preprocessor = EnterpriseQueryPreprocessor(
@@ -84,6 +167,106 @@ class EnterpriseQueryPreprocessorTests(unittest.TestCase):
         result = self.preprocessor.process("客户编号13812345678有误")
 
         self.assertEqual(result["recognized_entities"], [])
+
+    def test_custom_strategy_can_inject_entity(self):
+        regex_config = {"schema_version": 1, "entity_rules": []}
+        term_config = {"schema_version": 1, "mapping_list": []}
+        enhance_config = {"schema_version": 1, "enhance_style": "inline"}
+
+        preprocessor = EnterpriseQueryPreprocessor.from_config_dicts(
+            regex_config,
+            term_config,
+            enhance_config,
+            entity_detection_strategies=[InjectCustomEntityStrategy()],
+        )
+        result = preprocessor.process("请联系策略电话")
+
+        self.assertEqual(
+            result["recognized_entities"],
+            [
+                {
+                    "text": "策略电话",
+                    "entity_type": "自定义实体",
+                    "start": 3,
+                    "end": 7,
+                    "rule_name": "自定义实体",
+                }
+            ],
+        )
+
+    def test_custom_strategies_resolve_overlap_by_priority(self):
+        regex_config = {"schema_version": 1, "entity_rules": []}
+        term_config = {"schema_version": 1, "mapping_list": []}
+        enhance_config = {"schema_version": 1, "enhance_style": "inline"}
+
+        preprocessor = EnterpriseQueryPreprocessor.from_config_dicts(
+            regex_config,
+            term_config,
+            enhance_config,
+            entity_detection_strategies=[
+                LowPriorityOverlapStrategy(),
+                HighPriorityOverlapStrategy(),
+            ],
+        )
+        result = preprocessor.process("请处理策略码")
+
+        self.assertEqual(
+            result["recognized_entities"],
+            [
+                {
+                    "text": "策略码",
+                    "entity_type": "高优先实体",
+                    "start": 3,
+                    "end": 6,
+                    "rule_name": "高优先实体",
+                }
+            ],
+        )
+
+    def test_custom_strategy_rejects_invalid_span(self):
+        regex_config = {"schema_version": 1, "entity_rules": []}
+        term_config = {"schema_version": 1, "mapping_list": []}
+        enhance_config = {"schema_version": 1, "enhance_style": "inline"}
+
+        preprocessor = EnterpriseQueryPreprocessor.from_config_dicts(
+            regex_config,
+            term_config,
+            enhance_config,
+            entity_detection_strategies=[InvalidSpanStrategy()],
+        )
+
+        with self.assertRaises(ConfigurationError):
+            preprocessor.process("请联系策略电话")
+
+    def test_custom_strategy_rejects_non_sequence_output(self):
+        regex_config = {"schema_version": 1, "entity_rules": []}
+        term_config = {"schema_version": 1, "mapping_list": []}
+        enhance_config = {"schema_version": 1, "enhance_style": "inline"}
+
+        preprocessor = EnterpriseQueryPreprocessor.from_config_dicts(
+            regex_config,
+            term_config,
+            enhance_config,
+            entity_detection_strategies=[NonSequenceStrategy()],
+        )
+
+        with self.assertRaises(ConfigurationError):
+            preprocessor.process("请联系策略电话")
+
+    def test_custom_strategy_rejects_non_object_output(self):
+        regex_config = {"schema_version": 1, "entity_rules": []}
+        term_config = {"schema_version": 1, "mapping_list": []}
+        enhance_config = {"schema_version": 1, "enhance_style": "inline"}
+
+        preprocessor = EnterpriseQueryPreprocessor.from_config_dicts(
+            regex_config,
+            term_config,
+            enhance_config,
+            entity_detection_strategies=[NonObjectStrategy()],
+        )
+
+        with self.assertRaises(ConfigurationError):
+            preprocessor.process("请联系策略电话")
 
     def test_only_colloquial(self):
         result = self.preprocessor.process("系统崩了怎么处理")
