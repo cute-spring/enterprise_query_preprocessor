@@ -12,7 +12,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, List, Optional, Pattern, Sequence, Tuple, TypedDict
+from typing import TYPE_CHECKING, Callable, List, Optional, Pattern, Protocol, Sequence, Tuple, TypedDict
 
 if TYPE_CHECKING:
     from .profile_repository import ConfigProfileRepository, ProfileResolver
@@ -181,6 +181,15 @@ class ConfigurationError(ValueError):
 AmbiguityResolver = Callable[[AmbiguousTermRecord, Optional[dict]], Optional[dict]]
 
 
+class EntityDetectionStrategy(Protocol):
+    """Optional extension point for custom entity detection."""
+
+    priority: int
+
+    def detect(self, query: str, context: Optional[dict] = None) -> Sequence[EntityRecord]:
+        """Return candidate entity records detected in `query`."""
+
+
 class EnterpriseQueryPreprocessor:
     """Enterprise query preprocessing entry point."""
 
@@ -189,15 +198,19 @@ class EnterpriseQueryPreprocessor:
         regex_config_path: str,
         term_config_path: str,
         enhance_config_path: str,
+        entity_detection_strategies: Optional[Sequence[EntityDetectionStrategy]] = None,
     ):
         self._profile_repository = None
         self._profile_resolver = None
+        self._entity_detection_strategies = self._normalize_entity_detection_strategies(
+            entity_detection_strategies
+        )
         registry = _ConfigurationLoader.load_from_paths(
             regex_config_path,
             term_config_path,
             enhance_config_path,
         )
-        self._pipeline = _PreprocessPipeline(registry)
+        self._pipeline = _PreprocessPipeline(registry, self._entity_detection_strategies)
 
     @classmethod
     def from_config_dicts(
@@ -205,12 +218,17 @@ class EnterpriseQueryPreprocessor:
         regex_config: dict,
         term_config: dict,
         enhance_config: dict,
+        entity_detection_strategies: Optional[Sequence[EntityDetectionStrategy]] = None,
     ) -> "EnterpriseQueryPreprocessor":
         """Build a preprocessor directly from loaded configuration dictionaries."""
 
         instance = cls.__new__(cls)
+        instance._entity_detection_strategies = cls._normalize_entity_detection_strategies(
+            entity_detection_strategies
+        )
         instance._pipeline = _PreprocessPipeline(
-            _RuleRegistry.from_configs(regex_config, term_config, enhance_config)
+            _RuleRegistry.from_configs(regex_config, term_config, enhance_config),
+            instance._entity_detection_strategies,
         )
         instance._profile_repository = None
         instance._profile_resolver = None
@@ -221,6 +239,7 @@ class EnterpriseQueryPreprocessor:
         cls,
         repository: "ConfigProfileRepository",
         profile_resolver: Optional["ProfileResolver"] = None,
+        entity_detection_strategies: Optional[Sequence[EntityDetectionStrategy]] = None,
     ) -> "EnterpriseQueryPreprocessor":
         """Build a preprocessor that resolves runtime profiles from a repository."""
 
@@ -228,6 +247,9 @@ class EnterpriseQueryPreprocessor:
         instance._pipeline = None
         instance._profile_repository = repository
         instance._profile_resolver = profile_resolver
+        instance._entity_detection_strategies = cls._normalize_entity_detection_strategies(
+            entity_detection_strategies
+        )
         return instance
 
     @classmethod
@@ -239,6 +261,7 @@ class EnterpriseQueryPreprocessor:
         profile_name: str = "default",
         scope_chain: Optional[Tuple[str, ...]] = None,
         profile_resolver=None,
+        entity_detection_strategies: Optional[Sequence[EntityDetectionStrategy]] = None,
     ) -> "EnterpriseQueryPreprocessor":
         """Build a profile-based preprocessor from a single config bundle."""
 
@@ -251,7 +274,11 @@ class EnterpriseQueryPreprocessor:
             profile_name=profile_name,
             scope_chain=scope_chain,
         )
-        return cls.from_profile_repository(repository, profile_resolver=profile_resolver)
+        return cls.from_profile_repository(
+            repository,
+            profile_resolver=profile_resolver,
+            entity_detection_strategies=entity_detection_strategies,
+        )
 
     def process(
         self,
@@ -270,7 +297,7 @@ class EnterpriseQueryPreprocessor:
             effective_context = dict(context or {})
             effective_context.setdefault("profile", runtime.profile_name)
             effective_context.setdefault("scope_chain", list(runtime.scope_chain))
-            return _PreprocessPipeline(runtime.registry).process(
+            return _PreprocessPipeline(runtime.registry, self._entity_detection_strategies).process(
                 query,
                 context=effective_context,
                 mode=mode,
@@ -283,6 +310,25 @@ class EnterpriseQueryPreprocessor:
             mode=mode,
             ambiguity_resolver=ambiguity_resolver,
         )
+
+    @staticmethod
+    def _normalize_entity_detection_strategies(
+        entity_detection_strategies: Optional[Sequence[EntityDetectionStrategy]],
+    ) -> Tuple[EntityDetectionStrategy, ...]:
+        if entity_detection_strategies is None:
+            return ()
+        if isinstance(entity_detection_strategies, (str, bytes)):
+            raise TypeError("entity_detection_strategies must be a sequence of strategy objects or None")
+
+        strategies: List[EntityDetectionStrategy] = []
+        for index, strategy in enumerate(entity_detection_strategies):
+            detect = getattr(strategy, "detect", None)
+            if not callable(detect):
+                raise TypeError(
+                    f"entity_detection_strategies[{index}] must define a callable detect(query, context=None)"
+                )
+            strategies.append(strategy)
+        return tuple(strategies)
 
 
 class _ConfigurationLoader:
@@ -352,8 +398,14 @@ class _RuleRegistry:
         enhancement = cls._parse_enhancement_config(enhance_config)
         return cls(entity_rules, term_mappings, enhancement)
 
-    def extract_entities(self, query: str) -> Tuple[List[EntityRecord], List[_Segment]]:
+    def extract_entities(
+        self,
+        query: str,
+        context: Optional[dict] = None,
+        entity_detection_strategies: Sequence[EntityDetectionStrategy] = (),
+    ) -> Tuple[List[EntityRecord], List[_Segment]]:
         candidates = self._collect_entity_candidates(query)
+        candidates.extend(self._collect_strategy_candidates(query, context, entity_detection_strategies))
         filtered_candidates = self._filter_entity_candidates(candidates, query)
         selected = self._select_non_overlapping(filtered_candidates)
         if not selected:
@@ -375,6 +427,106 @@ class _RuleRegistry:
                     )
                 )
         return candidates
+
+    def _collect_strategy_candidates(
+        self,
+        query: str,
+        context: Optional[dict],
+        entity_detection_strategies: Sequence[EntityDetectionStrategy],
+    ) -> List[_EntityMatch]:
+        candidates: List[_EntityMatch] = []
+        for strategy_index, strategy in enumerate(entity_detection_strategies):
+            strategy_priority = getattr(strategy, "priority", 0)
+            detected_entities = strategy.detect(query, context)
+            if not detected_entities:
+                continue
+            if isinstance(detected_entities, (str, bytes)):
+                raise ConfigurationError(
+                    f"entity_detection_strategies[{strategy_index}].detect() must return a sequence of entity records"
+                )
+
+            for entity_index, entity in enumerate(detected_entities):
+                candidates.append(
+                    self._coerce_strategy_entity(
+                        entity,
+                        query=query,
+                        strategy_index=strategy_index,
+                        entity_index=entity_index,
+                        strategy_priority=strategy_priority,
+                    )
+                )
+        return candidates
+
+    @staticmethod
+    def _coerce_strategy_entity(
+        entity: object,
+        *,
+        query: str,
+        strategy_index: int,
+        entity_index: int,
+        strategy_priority: int,
+    ) -> _EntityMatch:
+        if not isinstance(entity, dict):
+            raise ConfigurationError(
+                f"entity_detection_strategies[{strategy_index}].detect() returned a non-object entity at index {entity_index}"
+            )
+
+        text = entity.get("text")
+        entity_type = entity.get("entity_type")
+        start = entity.get("start")
+        end = entity.get("end")
+        rule_name = entity.get("rule_name", entity_type)
+
+        if not isinstance(text, str) or not text:
+            raise ConfigurationError(
+                f"entity_detection_strategies[{strategy_index}].detect() returned an invalid text field at index {entity_index}"
+            )
+        if not isinstance(entity_type, str) or not entity_type:
+            raise ConfigurationError(
+                f"entity_detection_strategies[{strategy_index}].detect() returned an invalid entity_type field at index {entity_index}"
+            )
+        if not isinstance(rule_name, str) or not rule_name:
+            raise ConfigurationError(
+                f"entity_detection_strategies[{strategy_index}].detect() returned an invalid rule_name field at index {entity_index}"
+            )
+        if isinstance(start, bool) or not isinstance(start, int):
+            raise ConfigurationError(
+                f"entity_detection_strategies[{strategy_index}].detect() returned an invalid start field at index {entity_index}"
+            )
+        if isinstance(end, bool) or not isinstance(end, int):
+            raise ConfigurationError(
+                f"entity_detection_strategies[{strategy_index}].detect() returned an invalid end field at index {entity_index}"
+            )
+        if start < 0 or end < start or end > len(query):
+            raise ConfigurationError(
+                f"entity_detection_strategies[{strategy_index}].detect() returned an out-of-range span at index {entity_index}"
+            )
+        if query[start:end] != text:
+            raise ConfigurationError(
+                f"entity_detection_strategies[{strategy_index}].detect() returned text that does not match the query span at index {entity_index}"
+            )
+
+        priority = entity.get("priority", strategy_priority)
+        if isinstance(priority, bool) or not isinstance(priority, int):
+            raise ConfigurationError(
+                f"entity_detection_strategies[{strategy_index}].detect() returned an invalid priority at index {entity_index}"
+            )
+
+        synthetic_rule = _EntityRule(
+            name=rule_name,
+            regex="",
+            enabled=True,
+            priority=priority,
+            boundary_mode="none",
+            negative_keywords=(),
+        )
+        return _EntityMatch(
+            start=start,
+            end=end,
+            text=text,
+            rule=synthetic_rule,
+            priority=priority,
+        )
 
     def _filter_entity_candidates(
         self,
@@ -956,8 +1108,13 @@ class _RuleRegistry:
 class _PreprocessPipeline:
     """Orchestrate entity extraction, term replacement, and query enhancement."""
 
-    def __init__(self, registry: _RuleRegistry):
+    def __init__(
+        self,
+        registry: _RuleRegistry,
+        entity_detection_strategies: Sequence[EntityDetectionStrategy] = (),
+    ):
         self._registry = registry
+        self._entity_detection_strategies = tuple(entity_detection_strategies)
 
     def process(
         self,
@@ -985,7 +1142,11 @@ class _PreprocessPipeline:
                 "ambiguity_decisions": [],
             }
 
-        recognized_entities, segments = self._registry.extract_entities(query)
+        recognized_entities, segments = self._registry.extract_entities(
+            query,
+            context=context,
+            entity_detection_strategies=self._entity_detection_strategies,
+        )
 
         if mode == "identify_only":
             return {

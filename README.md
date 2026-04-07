@@ -218,8 +218,15 @@ E005报错，CRM登不上怎么办
 
 - `scope`、`context`、`ambiguous_terms`、`identify_only`、层级覆盖、多 profile 仓都已经有了默认实现
 - `ambiguity_resolver` 这个轻量 hook 也已经支持，可以让调用方按需处理歧义项
+- `EntityDetectionStrategy` 这个轻量策略接口也已经支持，可以让调用方插拔自定义实体检测逻辑
 - `context` 和 `profile_resolver` 也都预留了扩展接口
 - 还没有做成更重的插件化策略框架，当前版本保持的是轻量 callable hook 和普通 `dict` 上下文
+
+建议优先级也很简单：
+
+- 只要规则能稳定写成正则或少量边界过滤，就优先放在 `regex_config.json`
+- 只有当规则需要外部上下文、额外系统判断、或者明显不适合正则时，再挂 `EntityDetectionStrategy`
+- 策略 hook 是补充，不是替代，默认不接策略也应保持现有行为不变
 
 ## 它解决什么问题
 
@@ -328,6 +335,41 @@ preprocessor = EnterpriseQueryPreprocessor.from_profile_configs(
 
 ```python
 result = preprocessor.process("E005报错，CRM登不上怎么办", mode="identify_only")
+```
+
+如果你需要在内置规则之外再挂一层自己的实体检测逻辑，可以实现
+`EntityDetectionStrategy`，再通过 `entity_detection_strategies` 注入：
+
+```python
+from enterprise_query_preprocessor import EnterpriseQueryPreprocessor
+
+
+class MyCustomStrategy:
+    priority = 10
+
+    def detect(self, query, context=None):
+        if "策略电话" not in query:
+            return []
+        start = query.index("策略电话")
+        return [
+            {
+                "text": "策略电话",
+                "entity_type": "自定义实体",
+                "start": start,
+                "end": start + len("策略电话"),
+                "rule_name": "自定义实体",
+            }
+        ]
+
+
+preprocessor = EnterpriseQueryPreprocessor.from_config_dicts(
+    {"schema_version": 1, "entity_rules": []},
+    {"schema_version": 1, "mapping_list": []},
+    {"schema_version": 1, "enhance_style": "inline"},
+    entity_detection_strategies=[MyCustomStrategy()],
+)
+
+print(preprocessor.process("请联系策略电话")["recognized_entities"])
 ```
 
 ## 配置文件

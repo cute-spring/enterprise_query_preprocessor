@@ -84,6 +84,7 @@ The Python examples in this directory are ordered from basic to advanced:
 - `custom_profile_resolver_example.py`: custom routing logic owned by your system
 - `custom_config_loader_example.py`: how to plug in your own config loading layer
 - `ambiguity_resolver_hook_example.py`: how to plug a lightweight ambiguity hook into the library
+- `entity_detection_strategy_hook_example.py`: how to plug a custom entity detection strategy into the library
 - `ambiguity_policy_template.py`: how to experiment with ambiguous term decisions outside the library
 - `quickstart_end_to_end.py`: full path from profile selection to `identify_only`
 - `discoveryengine_integration_example.py`: convert preprocessing output into Discovery Engine search inputs
