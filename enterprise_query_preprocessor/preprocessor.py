@@ -74,6 +74,9 @@ class _EntityRule:
     name: str
     regex: str
     enabled: bool = True
+    priority: int = 0
+    boundary_mode: str = "none"
+    negative_keywords: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -92,6 +95,7 @@ class _EntityMatch:
     end: int
     text: str
     rule: _EntityRule
+    priority: int = 0
 
 
 @dataclass(frozen=True)
@@ -349,6 +353,15 @@ class _RuleRegistry:
         return cls(entity_rules, term_mappings, enhancement)
 
     def extract_entities(self, query: str) -> Tuple[List[EntityRecord], List[_Segment]]:
+        candidates = self._collect_entity_candidates(query)
+        filtered_candidates = self._filter_entity_candidates(candidates, query)
+        selected = self._select_non_overlapping(filtered_candidates)
+        if not selected:
+            return [], [_Segment(query)]
+
+        return self._build_entity_result(query, selected)
+
+    def _collect_entity_candidates(self, query: str) -> List[_EntityMatch]:
         candidates: List[_EntityMatch] = []
         for rule, pattern in self._compiled_entity_rules:
             for match in pattern.finditer(query):
@@ -358,13 +371,58 @@ class _RuleRegistry:
                         end=match.end(),
                         text=match.group(0),
                         rule=rule,
+                        priority=rule.priority,
                     )
                 )
+        return candidates
 
-        selected = self._select_non_overlapping(candidates)
-        if not selected:
-            return [], [_Segment(query)]
+    def _filter_entity_candidates(
+        self,
+        candidates: Sequence[_EntityMatch],
+        query: str,
+    ) -> List[_EntityMatch]:
+        filtered: List[_EntityMatch] = []
+        for candidate in candidates:
+            if not self._passes_boundary_check(candidate, query):
+                continue
+            if not self._passes_negative_context_check(candidate, query):
+                continue
+            filtered.append(candidate)
+        return filtered
 
+    @staticmethod
+    def _passes_boundary_check(candidate: _EntityMatch, query: str) -> bool:
+        mode = candidate.rule.boundary_mode
+        left_char = query[candidate.start - 1] if candidate.start > 0 else ""
+        right_char = query[candidate.end] if candidate.end < len(query) else ""
+
+        if mode == "digit":
+            return not left_char.isdigit() and not right_char.isdigit()
+
+        if mode == "word":
+            return not _RuleRegistry._is_ascii_word_char(left_char) and not _RuleRegistry._is_ascii_word_char(
+                right_char
+            )
+
+        return True
+
+    @staticmethod
+    def _passes_negative_context_check(candidate: _EntityMatch, query: str) -> bool:
+        negative_keywords = candidate.rule.negative_keywords
+        if not negative_keywords:
+            return True
+
+        window_start = max(0, candidate.start - 6)
+        window_end = min(len(query), candidate.end + 6)
+        context_window = query[window_start:window_end]
+        return not any(keyword in context_window for keyword in negative_keywords)
+
+    @staticmethod
+    def _is_ascii_word_char(value: str) -> bool:
+        return bool(value) and (value.isascii() and (value.isalnum() or value == "_"))
+
+    @staticmethod
+    def _build_entity_result(query: str, selected: Sequence[_EntityMatch]) -> Tuple[List[EntityRecord], List[_Segment]]:
         selected.sort(key=lambda item: (item.start, item.end))
         entities: List[EntityRecord] = []
         segments: List[_Segment] = []
@@ -537,7 +595,7 @@ class _RuleRegistry:
 
         for candidate in sorted(
             candidates,
-            key=lambda item: (item.start, -(item.end - item.start), item.text),
+            key=lambda item: (item.start, -item.priority, -(item.end - item.start), item.text),
         ):
             if any(not (candidate.end <= start or candidate.start >= end) for start, end in occupied):
                 continue
@@ -788,10 +846,46 @@ class _RuleRegistry:
                     name=name,
                     regex=regex,
                     enabled=bool(item.get("enabled", True)),
+                    priority=_RuleRegistry._parse_entity_priority(item, index),
+                    boundary_mode=_RuleRegistry._parse_entity_boundary_mode(item, index),
+                    negative_keywords=_RuleRegistry._parse_entity_negative_keywords(item, index),
                 )
             )
 
         return parsed_rules
+
+    @staticmethod
+    def _parse_entity_priority(item: dict, index: int) -> int:
+        priority = item.get("priority", 0)
+        if isinstance(priority, bool) or not isinstance(priority, int):
+            raise ConfigurationError(f"entity_rules[{index}].priority must be an integer")
+        return priority
+
+    @staticmethod
+    def _parse_entity_boundary_mode(item: dict, index: int) -> str:
+        boundary_mode = str(item.get("boundary_mode", "none")).strip().lower() or "none"
+        if boundary_mode not in ("none", "digit", "word"):
+            raise ConfigurationError(
+                f"entity_rules[{index}].boundary_mode must be one of: none, digit, word"
+            )
+        return boundary_mode
+
+    @staticmethod
+    def _parse_entity_negative_keywords(item: dict, index: int) -> Tuple[str, ...]:
+        raw_keywords = item.get("negative_keywords", ())
+        if raw_keywords in (None, ()):
+            return ()
+        if not isinstance(raw_keywords, list):
+            raise ConfigurationError(f"entity_rules[{index}].negative_keywords must be a list of strings")
+
+        keywords: List[str] = []
+        for keyword_index, keyword in enumerate(raw_keywords):
+            if not isinstance(keyword, str) or not keyword.strip():
+                raise ConfigurationError(
+                    f"entity_rules[{index}].negative_keywords[{keyword_index}] must be a non-empty string"
+                )
+            keywords.append(keyword.strip())
+        return tuple(keywords)
 
     @staticmethod
     def _parse_term_mappings(config: dict) -> List[_TermMapping]:
