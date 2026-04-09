@@ -24,6 +24,20 @@
         "schema_version": 1,
         "enhance_style": "inline",
         "enhance_label": "术语映射"
+      },
+      "prompt_reminder_config": {
+        "schema_version": 1,
+        "reminder_rules": [
+          {
+            "type": "concept_disambiguation",
+            "term": "CRM",
+            "canonical_name": "客户管理系统",
+            "message": "CRM 指客户管理系统，不要与 SRM 混淆。",
+            "confusable_with": ["SRM"],
+            "priority": 100,
+            "enabled": true
+          }
+        ]
       }
     },
     "default": {
@@ -44,6 +58,20 @@
             "enabled": true
           }
         ]
+      },
+      "prompt_reminder_config": {
+        "schema_version": 1,
+        "reminder_rules": [
+          {
+            "type": "concept_disambiguation",
+            "term": "回单",
+            "canonical_name": "客服回单",
+            "message": "当前客服场景下，回单指客服回单，不要按财务回单理解。",
+            "confusable_with": ["财务回单"],
+            "priority": 80,
+            "enabled": true
+          }
+        ]
       }
     },
     "finance": {
@@ -57,6 +85,20 @@
             "target": "财务回单",
             "scope": "finance",
             "priority": 10,
+            "enabled": true
+          }
+        ]
+      },
+      "prompt_reminder_config": {
+        "schema_version": 1,
+        "reminder_rules": [
+          {
+            "type": "concept_disambiguation",
+            "term": "回单",
+            "canonical_name": "财务回单",
+            "message": "当前财务场景下，回单指财务回单，不要按客服回单理解。",
+            "confusable_with": ["客服回单"],
+            "priority": 80,
             "enabled": true
           }
         ]

@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "reminder_rules": [
+    {
+      "type": "concept_disambiguation",
+      "term": "CRM",
+      "canonical_name": "客户管理系统",
+      "message": "CRM 指客户管理系统，不要与 SRM 混淆。",
+      "confusable_with": ["SRM"],
+      "priority": 100,
+      "aliases": ["客户系统"],
+      "enabled": true
+    },
+    {
+      "type": "concept_disambiguation",
+      "term": "SRM",
+      "canonical_name": "供应商管理系统",
+      "message": "SRM 指供应商管理系统，不要与 CRM 混淆。",
+      "confusable_with": ["CRM"],
+      "priority": 50,
+      "enabled": true
+    }
+  ]
+}

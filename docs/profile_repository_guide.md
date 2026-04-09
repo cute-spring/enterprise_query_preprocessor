@@ -97,6 +97,18 @@ result = preprocessor.process(
 - `regex_config`：该 profile 的实体规则
 - `term_config`：该 profile 的术语词典
 - `enhance_config`：该 profile 的增强展示策略
+- `prompt_reminder_config`：该 profile 的 LLM prompt reminder 配置，可选
+
+### `prompt_reminder_config` 的用途
+
+如果你们最后还会把结果送给 LLM，可以把“容易混淆但概念不同”的术语提醒也放进 profile 仓。
+
+例如同一个 `回单`：
+
+- 在财务 profile 下更应该提醒成“财务回单”
+- 在客服 profile 下更应该提醒成“客服回单”
+
+这类 reminder 不改 `processed_query`，只用于最后一步 prompt 拼接。
 
 ---
 
