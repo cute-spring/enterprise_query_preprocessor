@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable, Dict, Mapping, Optional, Tuple
 
 from .preprocessor import ConfigurationError, _RuleRegistry
+from .prompt_reminder import empty_prompt_reminder_config, validate_prompt_reminder_config
 
 
 ProfileResolver = Callable[[Optional[dict], "ConfigProfileRepository"], Optional[str]]
@@ -40,6 +41,7 @@ class ProfileConfig:
     name: str
     registry: _RuleRegistry
     scope_chain: Tuple[str, ...]
+    prompt_reminder_config: dict
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,7 @@ class ProfileRuntime:
     profile_name: str
     registry: _RuleRegistry
     scope_chain: Tuple[str, ...]
+    prompt_reminder_config: dict
 
 
 class ConfigProfileRepository:
@@ -93,6 +96,7 @@ class ConfigProfileRepository:
             profile_name=profile.name,
             registry=profile.registry,
             scope_chain=profile.scope_chain,
+            prompt_reminder_config=copy.deepcopy(profile.prompt_reminder_config),
         )
 
     def _resolve_profile_name(
@@ -172,10 +176,14 @@ class ConfigProfileRepository:
                 definition.get("term_config", {}),
                 definition.get("enhance_config", {}),
             )
+            prompt_reminder_config = validate_prompt_reminder_config(
+                definition.get("prompt_reminder_config", empty_prompt_reminder_config())
+            )
             profiles[profile_name] = ProfileConfig(
                 name=profile_name,
                 registry=registry,
                 scope_chain=scope_chain,
+                prompt_reminder_config=prompt_reminder_config,
             )
 
         return cls(profiles, default_profile=default_profile)
@@ -186,6 +194,7 @@ class ConfigProfileRepository:
         regex_config: dict,
         term_config: dict,
         enhance_config: dict,
+        prompt_reminder_config: Optional[dict] = None,
         profile_name: str = "default",
         scope_chain: Optional[Tuple[str, ...]] = None,
     ) -> "ConfigProfileRepository":
@@ -196,13 +205,16 @@ class ConfigProfileRepository:
             name=profile_name,
             registry=_RuleRegistry.from_configs(regex_config, term_config, enhance_config),
             scope_chain=scope_chain or ("global", "domain", "profile", "local"),
+            prompt_reminder_config=validate_prompt_reminder_config(
+                prompt_reminder_config if prompt_reminder_config is not None else empty_prompt_reminder_config()
+            ),
         )
         return cls({profile_name: profile}, default_profile=profile_name)
 
 
 def _merge_profile_definition(parent: dict, child: dict) -> dict:
     merged = copy.deepcopy(parent)
-    for key in ("regex_config", "term_config", "enhance_config"):
+    for key in ("regex_config", "term_config", "enhance_config", "prompt_reminder_config"):
         if key in child:
             merged[key] = _merge_config_bundle(merged.get(key, {}), child[key])
 
@@ -221,7 +233,7 @@ def _merge_config_bundle(base: dict, override: dict) -> dict:
 
     merged = copy.deepcopy(base)
     for key, value in override.items():
-        if key in ("entity_rules", "mapping_list") and isinstance(value, list):
+        if key in ("entity_rules", "mapping_list", "reminder_rules") and isinstance(value, list):
             base_list = merged.get(key, [])
             if not isinstance(base_list, list):
                 base_list = []

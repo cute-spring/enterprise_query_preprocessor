@@ -26,6 +26,7 @@ If you only want the most basic path, use:
 - `custom_config_loader_example.py`: custom config loader integration example
 - `ambiguity_resolver_hook_example.py`: library-side ambiguity resolver hook example
 - `ambiguity_policy_template.py`: application-side ambiguous term handling template
+- `prompt_reminder_example.py`: build prompt reminders for the final LLM prompt step
 - `quickstart_end_to_end.py`: end-to-end quickstart example
 - `enhance_config_inline.json`: default inline suffix
 - `enhance_config_single_line.json`: single-line preset
@@ -86,5 +87,6 @@ The Python examples in this directory are ordered from basic to advanced:
 - `ambiguity_resolver_hook_example.py`: how to plug a lightweight ambiguity hook into the library
 - `entity_detection_strategy_hook_example.py`: how to plug a custom entity detection strategy into the library
 - `ambiguity_policy_template.py`: how to experiment with ambiguous term decisions outside the library
+- `prompt_reminder_example.py`: how to generate extra prompt reminder payloads without changing `processed_query`
 - `quickstart_end_to_end.py`: full path from profile selection to `identify_only`
 - `discoveryengine_integration_example.py`: convert preprocessing output into Discovery Engine search inputs

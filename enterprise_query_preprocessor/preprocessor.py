@@ -286,6 +286,9 @@ class EnterpriseQueryPreprocessor:
         context: Optional[dict] = None,
         mode: str = "full",
         ambiguity_resolver: Optional[AmbiguityResolver] = None,
+        include_prompt_reminders: bool = False,
+        reminder_config: Optional[dict] = None,
+        max_prompt_reminders: Optional[int] = None,
     ) -> PreprocessResult:
         if context is not None and not isinstance(context, dict):
             raise TypeError("context must be a dictionary or None")
@@ -297,18 +300,104 @@ class EnterpriseQueryPreprocessor:
             effective_context = dict(context or {})
             effective_context.setdefault("profile", runtime.profile_name)
             effective_context.setdefault("scope_chain", list(runtime.scope_chain))
-            return _PreprocessPipeline(runtime.registry, self._entity_detection_strategies).process(
+            result = _PreprocessPipeline(runtime.registry, self._entity_detection_strategies).process(
                 query,
                 context=effective_context,
                 mode=mode,
                 ambiguity_resolver=ambiguity_resolver,
             )
+            if include_prompt_reminders:
+                from .prompt_reminder import attach_prompt_reminders
 
-        return self._pipeline.process(
+                effective_reminder_config = reminder_config or runtime.prompt_reminder_config
+
+                return attach_prompt_reminders(
+                    result,
+                    effective_reminder_config,
+                    context=effective_context,
+                    max_prompt_reminders=max_prompt_reminders,
+                )
+            return result
+
+        result = self._pipeline.process(
             query,
             context=context,
             mode=mode,
             ambiguity_resolver=ambiguity_resolver,
+        )
+        if include_prompt_reminders:
+            if reminder_config is None:
+                raise ValueError("reminder_config is required when no profile repository is configured")
+            from .prompt_reminder import attach_prompt_reminders
+
+            return attach_prompt_reminders(
+                result,
+                reminder_config,
+                context=context,
+                max_prompt_reminders=max_prompt_reminders,
+            )
+        return result
+
+    def build_prompt_reminders(
+        self,
+        result: PreprocessResult,
+        context: Optional[dict] = None,
+        reminder_config: Optional[dict] = None,
+        max_prompt_reminders: Optional[int] = None,
+    ) -> List[dict]:
+        if context is not None and not isinstance(context, dict):
+            raise TypeError("context must be a dictionary or None")
+
+        from .prompt_reminder import build_prompt_reminders
+
+        effective_context = dict(context or {})
+        effective_config = reminder_config
+        if effective_config is None:
+            if self._profile_repository is None:
+                raise ValueError("reminder_config is required when no profile repository is configured")
+            runtime = self._profile_repository.resolve(
+                context=context,
+                resolver=self._profile_resolver,
+            )
+            effective_context.setdefault("profile", runtime.profile_name)
+            effective_context.setdefault("scope_chain", list(runtime.scope_chain))
+            effective_config = runtime.prompt_reminder_config
+
+        return build_prompt_reminders(
+            result,
+            effective_config,
+            context=effective_context or context,
+            max_prompt_reminders=max_prompt_reminders,
+        )
+
+    def attach_prompt_reminders(
+        self,
+        result: PreprocessResult,
+        context: Optional[dict] = None,
+        reminder_config: Optional[dict] = None,
+        max_prompt_reminders: Optional[int] = None,
+    ) -> dict:
+        from .prompt_reminder import attach_prompt_reminders
+
+        effective_context = dict(context or {}) if isinstance(context, dict) else context
+        effective_config = reminder_config
+        if effective_config is None:
+            if self._profile_repository is None:
+                raise ValueError("reminder_config is required when no profile repository is configured")
+            runtime = self._profile_repository.resolve(
+                context=context,
+                resolver=self._profile_resolver,
+            )
+            effective_context = dict(context or {})
+            effective_context.setdefault("profile", runtime.profile_name)
+            effective_context.setdefault("scope_chain", list(runtime.scope_chain))
+            effective_config = runtime.prompt_reminder_config
+
+        return attach_prompt_reminders(
+            result,
+            effective_config,
+            context=effective_context,
+            max_prompt_reminders=max_prompt_reminders,
         )
 
     @staticmethod

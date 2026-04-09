@@ -328,6 +328,93 @@ preprocessor = EnterpriseQueryPreprocessor.from_profile_configs(
 }
 ```
 
+如果你不想改 `processed_query`，只想为最后一步 LLM prompt 拼接补充提醒信息，可以在 `process(...)` 之后额外构建 `prompt_reminders`：
+
+```python
+from enterprise_query_preprocessor import (
+    EnterpriseQueryPreprocessor,
+    attach_prompt_reminders,
+    load_prompt_reminder_config,
+    render_prompt_reminders,
+)
+
+preprocessor = EnterpriseQueryPreprocessor(
+    regex_config_path="configs/regex_config.json",
+    term_config_path="configs/term_mapping.json",
+    enhance_config_path="configs/enhance_config.json",
+)
+
+result = preprocessor.process("E005报错，CRM登不上怎么办", context={"profile_name": "default"})
+reminder_config = load_prompt_reminder_config("configs/prompt_reminder_config.json")
+enriched = attach_prompt_reminders(result, reminder_config, context={"profile_name": "default"})
+
+print(enriched["prompt_reminders"])
+print(render_prompt_reminders(enriched["prompt_reminders"]))
+```
+
+示例输出：
+
+```json
+[
+  {
+    "type": "concept_disambiguation",
+    "term": "CRM",
+    "canonical_name": "客户管理系统",
+    "message": "CRM 指客户管理系统，不要与 SRM 混淆。",
+    "confusable_with": ["SRM"]
+  }
+]
+```
+
+这里的 `prompt_reminders` 只服务最后一步 prompt 拼接，不参与 query 改写，也不会改变基础 `process(...)` 的返回语义。
+如果同一轮命中了多条 reminder，可以通过 `priority` 控制注入顺序，并用 `max_prompt_reminders` 做上限截断，避免 prompt 过长。
+
+如果你已经在用 multi-profile repository，也可以把 `prompt_reminder_config` 放进 profile manifest，让不同 profile 自动加载不同 reminder 规则：
+
+```python
+from enterprise_query_preprocessor import ConfigProfileRepository, EnterpriseQueryPreprocessor
+
+repository = ConfigProfileRepository.from_manifest_path("examples/profile_repository.json")
+preprocessor = EnterpriseQueryPreprocessor.from_profile_repository(repository)
+
+context = {"profile_name": "finance"}
+result = preprocessor.process("回单崩了", context=context)
+enriched = preprocessor.attach_prompt_reminders(result, context=context)
+```
+
+这样 reminder 会跟随 profile 一起切换，不需要调用方手动再挑选 reminder 配置。
+如果你显式传了 `reminder_config`，它会优先于 profile 里的默认 reminder 配置。
+
+如果你希望一步拿到带 reminder 的结果，也可以直接在 `process(...)` 打开开关：
+
+```python
+result = preprocessor.process(
+    "回单崩了",
+    context={"profile_name": "finance"},
+    include_prompt_reminders=True,
+)
+print(result["prompt_reminders"])
+```
+
+```python
+result = preprocessor.process(
+    "CRM和回单都要看",
+    context={"profile_name": "finance"},
+    include_prompt_reminders=True,
+    max_prompt_reminders=1,
+)
+```
+
+在单配置模式下，开启开关时需要显式传 `reminder_config`：
+
+```python
+result = preprocessor.process(
+    "E005报错，CRM登不上怎么办",
+    include_prompt_reminders=True,
+    reminder_config=load_prompt_reminder_config("configs/prompt_reminder_config.json"),
+)
+```
+
 `term_records` 会按出现次数保留每一条替换记录；如果后续要拼接增强后缀，展示层可以按 `(source, target)` 做去重，但不要把它和 `term_records` 混为同一个语义。
 如果启用了 `ambiguity_resolver`，`ambiguity_decisions` 会记录 hook 的决策结果，`ambiguous_terms` 则仍保留未被处理的歧义项。
 
@@ -417,6 +504,18 @@ print(preprocessor.process("请联系策略电话")["recognized_entities"])
 - `multiline`: 标题后换行，逐条展开
 - `bullet_list`: 适合调试和人工查看
 - `compact`: 保留框架但不显示标题，输出最短
+
+### `configs/prompt_reminder_config.json`
+
+负责生成最终 LLM prompt 的提醒信息，不改写 query。每条 reminder 只保留：
+
+- `type`
+- `term`
+- `canonical_name`
+- `message`
+- `confusable_with`
+
+推荐把这类配置用于“名字相近但概念不同”的内部产品、系统或业务对象。
 
 ### `process(query, context, mode)`
 
